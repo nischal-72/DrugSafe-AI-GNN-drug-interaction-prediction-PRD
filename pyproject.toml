@@ -1,0 +1,29 @@
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+markers = [
+    "unit: Fast tests with no network and no heavy I/O.",
+    "integration: Component integration tests.",
+    "slow: Longer running tests such as full training or processing real splits.",
+    "gate: Scientific acceptance checks and quality gates."
+]
+addopts = "-ra -q --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501", "E402"]
+
+[tool.coverage.run]
+source = ["src"]
+omit = ["*/train/*", "*/eval/*"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 80

@@ -1,0 +1,85 @@
+# Project Decisions Log
+
+This document records architectural, data, and testing decisions made during the implementation of DrugSafe AI.
+
+## Phase A - Milestone A1
+
+### 1. PyTorch CPU Distribution
+- **Decision:** Install PyTorch CPU distribution (`torch==2.14.1+cpu`) on Windows for local testing and CI.
+- **Rationale:** PRD section 13 states CPU inference is required and task specifies CPU build is fine for Phase A milestone A1. It reduces download size by ~2GB and ensures complete reproducibility on machines without dedicated CUDA environments.
+
+### 2. PyTorch Geometric Installation
+- **Decision:** Plain pip install of `torch_geometric` without optional C++ extension wheels (`torch-scatter`, `torch-sparse`).
+- **Rationale:** Explicit requirement in task description to maintain cross-platform simplicity and ease of setup.
+
+### 3. Molecular Featurisation & Representation
+- **Decision:**
+  - Atom (node) features:
+    1. Atomic number (one-hot: H, B, C, N, O, F, P, S, Cl, Br, I, other -> 12 dims)
+    2. Degree (one-hot: 0 to 5 -> 6 dims)
+    3. Formal charge (integer: scalar 1 dim or one-hot -2, -1, 0, +1, +2, other -> 6 dims)
+    4. Hybridisation (one-hot: SP, SP2, SP3, SP3D, SP3D2, other -> 6 dims)
+    5. Aromaticity (binary flag -> 1 dim)
+    6. Hydrogen count / total degree of H (one-hot: 0 to 4 -> 5 dims)
+    7. Ring membership (binary flag -> 1 dim)
+    8. Chirality (one-hot: None, R, S, other -> 4 dims)
+    Total node feature dim: 41.
+  - Bond (edge) features:
+    1. Bond type (one-hot: Single, Double, Triple, Aromatic -> 4 dims)
+    2. Conjugation (binary flag -> 1 dim)
+    3. Ring membership (binary flag -> 1 dim)
+    4. Stereo (one-hot: None, Any, Z, E -> 4 dims)
+    Total edge feature dim: 10.
+  - Directed edges: Each chemical bond is represented as two directed edges (u -> v and v -> u) with identical edge attributes.
+- **Rationale:** Matches exact requirements in FR-A2 and satisfies T-D1 (ethanol has 3 heavy atoms, 2 single bonds -> 4 directed edges; aspirin has 13 heavy atoms, 13 bonds -> 26 directed edges).
+
+### 4. Fragment Handling and Salt Stripping
+- **Decision:** Strip salts by keeping only the largest molecular fragment by heavy atom count. Canonicalize SMILES using RDKit's `MolToSmiles(mol, canonical=True)`.
+- **Rationale:** Required by FR-A2 and verified by T-D4 (sodium acetate `CC(=O)[O-].[Na+]` strips `[Na+]` to leave the 4-heavy-atom acetate).
+
+### 5. Pair Table Canonicalization & Structure IDs
+- **Decision:**
+  - Standardize drug pair IDs such that `(min(id1, id2), max(id1, id2))` forms an unordered canonical pair.
+  - Collapse duplicate structures: Drugs sharing the identical canonical SMILES are mapped to a single `structure_id`. Unordered pairs of `(structure_id1, structure_id2)` are deduplicated.
+  - Self-pairs `(structure_id1 == structure_id2)` are discarded.
+  - If conflicting labels exist for the same unordered pair, record them in the exclusion/conflict report; default resolution retains the first recorded label with a warning.
+- **Rationale:** Adheres strictly to FR-A3 and ensures cold-drug splits (grouping by structure ID) do not leak identical chemical structures across train/val/test partitions.
+
+### 6. Split Strategy Invariants (FR-A4)
+- **Decision:**
+  - Random: Partition unordered pairs randomly according to train/val/test ratios (default 0.7 / 0.1 / 0.2).
+  - Cold-Pair (S1): Test pairs are held out, but every test drug must appear in at least one training pair.
+  - Cold-Drug S2: A fraction of drugs are held out. Test pairs consist of exactly one held-out drug and one training drug. Pairs between two held-out drugs or between validation and test drugs are discarded and logged.
+  - Cold-Drug S3: Both drugs in every test pair belong to the held-out test drug set. Pairs mixing train-test, train-val, or val-test are discarded and logged.
+  - Partitioning is strictly grouped by `structure_id` so duplicate structures never straddle splits.
+- **Rationale:** Fully adheres to PRD section 7.2 FR-A4 and ensures all leakage tests T-S1 through T-S8 pass.
+
+## Milestone A1.2 (Revision 1.1) — Label Directionality & Partition Refinements
+
+### 7. Directed Pairs (Decision D1)
+- **Decision:** Drug pairs are strictly **DIRECTED** tuples `(drug1_id, drug2_id, label)`. Drug IDs are never swapped or alphabetically sorted.
+- **Rationale:** Investigation proved 79 of 86 interaction types (91.86%, 129,125 pairs, 67.93% of the dataset) are pharmacologically directional, where `#Drug1` is the perpetrator/precipitant and `#Drug2` is the victim/object. Alphabetical ID sorting inverted biological meaning for 68% of the data.
+
+### 8. Cross-Partition Leakage Unit (Decision D2)
+- **Decision:** The leakage unit across train, val, and test partitions in Random and Cold-Pair (S1) splits is `unordered_pair_id = f"{min(s1, s2)}|{max(s1, s2)}"`, constructed from deterministic structure IDs.
+- **Rationale:** Prevents reverse-direction leakage: if directed pair `(A, B)` is in train, reverse-directed pair `(B, A)` is guaranteed to be in train (never in val or test). Cold-drug splits (S2/S3) continue partitioning at the structure/drug set level.
+
+### 9. Duplicate Resolution & Multi-Label Isolation (Decision D3)
+- **Decision:**
+  - Reverse-direction pairs `(A, B, x)` and `(B, A, y)` are preserved as two valid distinct samples.
+  - Same directed pair with conflicting labels `(A, B, x)` and `(A, B, y)` (289 raw pairs) represents genuine co-occurring multi-label effects (e.g. enzyme inhibition + increased serum concentration); these are excluded from single-label benchmark and saved to `data/processed/multilabel_pairs.csv`.
+  - Same directed pair with identical label `(A, B, x)` retains the first instance.
+  - Equivalent deduplication applied at the structure level; structure-level multilabels saved to `data/processed/struct_multilabel_pairs.csv`.
+- **Rationale:** Preserves real biological dual interactions while eliminating noise and multi-label contamination from the single-label classification benchmark.
+
+### 10. Directionality Metadata (Decision D4)
+- **Decision:** `data/processed/label_map.csv` is enriched with `is_symmetric` (boolean) and `template_text` (raw template description). The processed pairs table carries `is_symmetric`.
+- **Rationale:** Enables downstream models and evaluation metrics to treat the 7 symmetric risk-synergy classes (31, 33, 42, 49, 50, 56, 66) appropriately.
+
+### 11. Task 1 Ordering-Artifact Check & Mitigation
+- **Findings:**
+  - Directional classes pooled `Drug1_ID < Drug2_ID` fraction: **0.4968** (deviation: 0.32pp from 50%).
+  - Symmetric classes pooled `Drug1_ID < Drug2_ID` fraction: **0.6300** (deviation: **13.00pp** from 50%, driven by Class 49 at 63.07% and Class 50 at 3.85%).
+  - Trivial logistic regression classifier (order + numeric IDs -> symmetric vs directional): accuracy = **0.6799**, exactly equal to majority baseline (**0.6799**, delta = **+0.0000**). ID order alone provides zero discriminative gain over class priors.
+- **Mitigation Decision:** Because symmetric pooled deviation (13pp) exceeded the 10pp threshold, symmetric-class handling in the training pipeline applies rotational data augmentation (`(B, A)` added with identical label during training). This enforces strict permutation invariance on symmetric classes without corrupting the directional classes or injecting artificial ordering constraints.
+

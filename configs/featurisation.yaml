@@ -1,0 +1,56 @@
+# DrugSafe AI - Molecular Featurisation Configuration
+
+node_features:
+  atomic_num:
+    categories: [1, 5, 6, 7, 8, 9, 15, 16, 17, 35, 53]
+    allow_other: true
+    dim: 12
+  degree:
+    categories: [0, 1, 2, 3, 4, 5]
+    allow_other: true
+    dim: 7
+  formal_charge:
+    categories: [-2, -1, 0, 1, 2]
+    allow_other: true
+    dim: 6
+  hybridization:
+    categories: ["SP", "SP2", "SP3", "SP3D", "SP3D2"]
+    allow_other: true
+    dim: 6
+  is_aromatic:
+    categories: [false, true]
+    allow_other: false
+    dim: 2
+  total_num_hs:
+    categories: [0, 1, 2, 3, 4]
+    allow_other: true
+    dim: 6
+  is_in_ring:
+    categories: [false, true]
+    allow_other: false
+    dim: 2
+  chirality:
+    categories: ["CHI_UNSPECIFIED", "CHI_TETRAHEDRAL_CW", "CHI_TETRAHEDRAL_CCW"]
+    allow_other: true
+    dim: 4
+
+edge_features:
+  bond_type:
+    categories: ["SINGLE", "DOUBLE", "TRIPLE", "AROMATIC"]
+    allow_other: true
+    dim: 5
+  is_conjugated:
+    categories: [false, true]
+    allow_other: false
+    dim: 2
+  is_in_ring:
+    categories: [false, true]
+    allow_other: false
+    dim: 2
+  stereo:
+    categories: ["STEREONONE", "STEREOANY", "STEREOZ", "STEREOE"]
+    allow_other: false
+    dim: 4
+
+total_node_dim: 45
+total_edge_dim: 13

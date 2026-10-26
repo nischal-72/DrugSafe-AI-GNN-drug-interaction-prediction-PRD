@@ -1,0 +1,26 @@
+# DrugSafe AI - Data Pipeline Configuration
+
+seed: 42
+
+paths:
+  raw_dir: "data/raw"
+  processed_dir: "data/processed"
+  graphs_dir: "data/graphs"
+  splits_dir: "data/splits"
+  results_dir: "results"
+
+dataset:
+  name: "DrugBank"
+  loader: "tdc"
+  num_classes: 86
+
+splitting:
+  seed: 42
+  ratios:
+    train: 0.7
+    val: 0.1
+    test: 0.2
+  cold_drug:
+    # Held-out drug fractions (val_drug_ratio, test_drug_ratio)
+    val_drug_ratio: 0.15
+    test_drug_ratio: 0.20
