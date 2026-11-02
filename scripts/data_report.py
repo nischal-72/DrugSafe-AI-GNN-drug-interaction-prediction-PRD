@@ -99,6 +99,25 @@ def generate_data_report(
         prev = (count / total_pairs) * 100
         md_lines.append(f"| {c_idx} | {orig} | {count:,} | {prev:.4f}% |")
 
+    md_lines.append("\n## 4b. Directionality & Symmetric-Order Mitigation (Milestone A1.3)")
+    pairs_proc = pd.read_parquet(proc_path / "pairs.parquet")
+    from src.data.pair_table import SYMMETRIC_CLASS_IDS
+    sym_pairs = pairs_proc[pairs_proc["is_symmetric"]].copy()
+
+    md_lines.append("- **Total Interaction Classes:** 86 (79 directional, 7 symmetric).")
+    md_lines.append(f"- **Symmetric Original Class IDs:** {sorted(list(SYMMETRIC_CLASS_IDS))}")
+    md_lines.append(f"- **Symmetric Reindexed Class IDs:** {[orig - 1 for orig in sorted(list(SYMMETRIC_CLASS_IDS))]}")
+    md_lines.append("- **Mitigation Mechanism:** Deterministic hash `SHA-256(f\"{seed}|{unordered_pair_id}\")` to balance `Drug1_ID < Drug2_ID` order near 50% without altering leak-free `unordered_pair_id`.")
+    md_lines.append("\n| Original ID | Reindexed ID | Support | Post-Mitigation Frac (Drug1 < Drug2) |")
+    md_lines.append("| --- | --- | --- | --- |")
+    for orig_id in sorted(SYMMETRIC_CLASS_IDS):
+        sub_sym = sym_pairs[sym_pairs["original_label"] == orig_id]
+        reidx = orig_id - 1
+        frac = (sub_sym["drug1_id"] < sub_sym["drug2_id"]).mean() if len(sub_sym) > 0 else float("nan")
+        md_lines.append(f"| {orig_id} | {reidx} | {len(sub_sym):,} | {frac:.4f} |")
+    pooled_frac = (sym_pairs["drug1_id"] < sym_pairs["drug2_id"]).mean() if len(sym_pairs) > 0 else float("nan")
+    md_lines.append(f"| **POOLED** | — | {len(sym_pairs):,} | **{pooled_frac:.4f}** |")
+
     md_lines.append("\n## 5. Partition Statistics per Split Strategy")
     md_lines.append("| Strategy | Train Pairs (%) | Val Pairs (%) | Test Pairs (%) | Discarded Pairs | Train Drugs | Val Drugs | Test Drugs | Missing Test Classes |")
     md_lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")

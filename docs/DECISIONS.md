@@ -58,7 +58,7 @@ This document records architectural, data, and testing decisions made during the
 
 ### 7. Directed Pairs (Decision D1)
 - **Decision:** Drug pairs are strictly **DIRECTED** tuples `(drug1_id, drug2_id, label)`. Drug IDs are never swapped or alphabetically sorted.
-- **Rationale:** Investigation proved 79 of 86 interaction types (91.86%, 129,125 pairs, 67.93% of the dataset) are pharmacologically directional, where `#Drug1` is the perpetrator/precipitant and `#Drug2` is the victim/object. Alphabetical ID sorting inverted biological meaning for 68% of the data.
+- **Rationale:** Investigation proved 79 of 86 interaction types (91.86%, 128,924 pairs, 67.85% of the dataset) are pharmacologically directional, where `#Drug1` is the perpetrator/precipitant and `#Drug2` is the victim/object. Alphabetical ID sorting inverted biological meaning for all directional interactions.
 
 ### 8. Cross-Partition Leakage Unit (Decision D2)
 - **Decision:** The leakage unit across train, val, and test partitions in Random and Cold-Pair (S1) splits is `unordered_pair_id = f"{min(s1, s2)}|{max(s1, s2)}"`, constructed from deterministic structure IDs.
@@ -74,12 +74,34 @@ This document records architectural, data, and testing decisions made during the
 
 ### 10. Directionality Metadata (Decision D4)
 - **Decision:** `data/processed/label_map.csv` is enriched with `is_symmetric` (boolean) and `template_text` (raw template description). The processed pairs table carries `is_symmetric`.
-- **Rationale:** Enables downstream models and evaluation metrics to treat the 7 symmetric risk-synergy classes (31, 33, 42, 49, 50, 56, 66) appropriately.
+- **Rationale:** Enables downstream models and evaluation metrics to treat the 7 symmetric risk-synergy classes (31, 33, 42, 49, 50, 56, 66) appropriately. Note that five templates read *"when #Drug1 is combined with #Drug2"*, while two (hypertension [31] and heart failure [50]) read *"when #Drug2 is combined with #Drug1"*; both phrasings represent mutual elevation of clinical risk and are symmetric in pharmacological meaning.
 
 ### 11. Task 1 Ordering-Artifact Check & Mitigation
 - **Findings:**
   - Directional classes pooled `Drug1_ID < Drug2_ID` fraction: **0.4968** (deviation: 0.32pp from 50%).
   - Symmetric classes pooled `Drug1_ID < Drug2_ID` fraction: **0.6300** (deviation: **13.00pp** from 50%, driven by Class 49 at 63.07% and Class 50 at 3.85%).
   - Trivial logistic regression classifier (order + numeric IDs -> symmetric vs directional): accuracy = **0.6799**, exactly equal to majority baseline (**0.6799**, delta = **+0.0000**). ID order alone provides zero discriminative gain over class priors.
-- **Mitigation Decision:** Because symmetric pooled deviation (13pp) exceeded the 10pp threshold, symmetric-class handling in the training pipeline applies rotational data augmentation (`(B, A)` added with identical label during training). This enforces strict permutation invariance on symmetric classes without corrupting the directional classes or injecting artificial ordering constraints.
+- **Initial Observation:** Symmetric classes in raw TDC exhibited a 13pp order imbalance toward `Drug1_ID < Drug2_ID` (specifically in Class 49, 60,751 rows at 63.07%).
+
+## Milestone A1.3 — Symmetric-Order Pipeline Mitigation & Indexing Safety
+
+### 12. Pre-Split Symmetric-Order Mitigation
+- **Decision:**
+  - For rows where `is_symmetric` is True, assign (drug1_id, drug2_id, structure1_id, structure2_id) deterministically via `SHA-256(f"{seed}|{unordered_pair_id}")`.
+  - The first byte's parity decides whether the lexicographically smaller structure ID goes first (even) or second (odd).
+  - Seed is sourced from config (`seed: 42`).
+  - Directional rows are strictly preserved in raw TDC order (never reordered).
+  - `unordered_pair_id` remains `min|max` and is unchanged.
+  - Applied BEFORE dataset splitting so all downstream partitions are stable and consistent.
+- **Results:**
+  - Post-mitigation pooled symmetric `Drug1_ID < Drug2_ID` fraction dropped from **0.6300** to **0.4990** (near 0.5000 target).
+  - Class 49 (60,445 rows) dropped from 0.6307 to **0.4989**.
+  - Class 33 dropped from 0.6787 to **0.4910**.
+  - Class 50 increased from 0.0385 to **0.5385**.
+  - Class 66 increased from 0.2500 to **0.5197**.
+  - Rotational data augmentation remains a separate training-time capability for Phase A2.
+
+### 13. Indexing Safety & Class Verification (Test T-D10)
+- **Decision:** Exactly 7 classes have `is_symmetric=True`. In original TDC 1-based labels they are `{31, 33, 42, 49, 50, 56, 66}`; in the reindexed 0..85 space they are `{30, 32, 41, 48, 49, 55, 65}`.
+- Added comprehensive unit test `T-D10` asserting that `pairs_df.is_symmetric` strictly equals `label_map.csv.is_symmetric` for every row, prints all 7 template texts beside their reindexed IDs, and verifies 0..85 reindexed values.
 

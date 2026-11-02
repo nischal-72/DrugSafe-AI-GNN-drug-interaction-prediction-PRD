@@ -4,8 +4,8 @@
 
 ## Executive Summary
 An exhaustive investigation of the 86 interaction classes in the TDC DrugBank benchmark was conducted. The investigation revealed that:
-1. **79 out of 86 classes (91.86%) are directional**, representing **129,125 pairs (67.93%)** of the processed dataset.
-2. Only **7 out of 86 classes (8.14%) are symmetric**, representing **60,974 pairs (32.07%)**.
+1. **79 out of 86 classes (91.86%) are directional**, representing **128,924 pairs (67.85%)** of the processed dataset.
+2. Only **7 out of 86 classes (8.14%) are symmetric**, representing **61,093 pairs (32.15%)**.
 3. In raw TDC data, `#Drug1` serves as the grammatical and biological subject (the precipitant/perpetrator drug), while `#Drug2` serves as the object (the victim/affected drug whose pharmacokinetic or pharmacodynamic profile is modified).
 4. Canonical pair sorting (`min(id1, id2), max(id1, id2)`) in `src/data/pair_table.py` swaps drug positions whenever `Drug1_ID > Drug2_ID`, thereby inverting the semantic subject/object role for directional classes without updating the label.
 5. In raw TDC, exactly **406 duplicate unordered pairs** exist:
@@ -22,20 +22,19 @@ The 86 label templates retrieved via `tdc.utils.get_label_map(name='DrugBank', p
 ### Summary Statistics
 | Category | Template Count | Percentage (%) | Dataset Pair Count | Pair Share (%) |
 | --- | --- | --- | --- | --- |
-| **Directional** | 79 | 91.86% | 129,125 | 67.93% |
-| **Symmetric** | 7 | 8.14% | 60,974 | 32.07% |
-| **Total** | 86 | 100.00% | 190,099 | 100.00% |
+| **Directional** | 79 | 91.86% | 128,924 | 67.85% |
+| **Symmetric** | 7 | 8.14% | 61,093 | 32.15% |
+| **Total** | 86 | 100.00% | 190,017 | 100.00% |
 
 ### The 7 Symmetric Classes
-The 7 symmetric classes all follow the template:
-*"The risk or severity of [Condition] can be increased when #Drug1 is combined with #Drug2."*
-1. **Class 31**: Hypertension
-2. **Class 33**: QTc prolongation
-3. **Class 42**: Hyperkalemia
-4. **Class 49**: Adverse effects (the single largest class in the dataset: 60,326 pairs, 31.73%)
-5. **Class 50**: Heart failure
-6. **Class 56**: Hypotension
-7. **Class 66**: Bleeding
+The 7 symmetric classes describe synergistic mutual elevation of clinical risk (swapping `#Drug1` and `#Drug2` does not alter clinical interpretation). Five classes follow the template *"The risk or severity of [Condition] can be increased when #Drug1 is combined with #Drug2."*, while two classes (hypertension and heart failure) read *"The risk or severity of [Condition] can be increased when #Drug2 is combined with #Drug1."* (which remains completely symmetric in pharmacological meaning):
+1. **Class 31**: Hypertension (*"when #Drug2 is combined with #Drug1"*)
+2. **Class 33**: QTc prolongation (*"when #Drug1 is combined with #Drug2"*)
+3. **Class 42**: Hyperkalemia (*"when #Drug1 is combined with #Drug2"*)
+4. **Class 49**: Adverse effects (*"when #Drug1 is combined with #Drug2"* — largest class: 60,445 pairs, 31.81%)
+5. **Class 50**: Heart failure (*"when #Drug2 is combined with #Drug1"*)
+6. **Class 56**: Hypotension (*"when #Drug1 is combined with #Drug2"*)
+7. **Class 66**: Bleeding (*"when #Drug1 is combined with #Drug2"*)
 
 In these classes, both drugs synergistically elevate clinical risk; swapping `#Drug1` and `#Drug2` does not alter clinical interpretation.
 
@@ -87,7 +86,7 @@ drug1_id, drug2_id = ordered_drug_ids[0], ordered_drug_ids[1]
 Whenever `d1 > d2` alphabetically:
 1. `drug1_id` is assigned `d2`, and `drug2_id` is assigned `d1`.
 2. The integer label $Y$ is left unchanged.
-3. Because 67.93% of the dataset consists of directional interactions where `#Drug1` is the actor and `#Drug2` is the victim, swapping the columns inverts the biological assertion. For example, if Ketoconazole (`DB01026`) inhibits the metabolism of Midazolam (`DB00683`), sorted order makes `drug1_id = DB00683` and `drug2_id = DB01026`, incorrectly asserting that Midazolam inhibits the metabolism of Ketoconazole.
+3. Because 67.85% of the dataset (128,924 pairs) consists of directional interactions where `#Drug1` is the actor and `#Drug2` is the victim, swapping the columns inverts the biological assertion. For example, if Ketoconazole (`DB01026`) inhibits the metabolism of Midazolam (`DB00683`), sorted order makes `drug1_id = DB00683` and `drug2_id = DB01026`, incorrectly asserting that Midazolam inhibits the metabolism of Ketoconazole.
 
 ---
 
@@ -122,5 +121,18 @@ Whenever `d1 > d2` alphabetically:
 - **Cons:**
   - Obscures directionality: predicting that Drug A causes adverse bleeding in Drug B vs Drug B causes bleeding in Drug A is clinically critical.
 
-### Decision for Milestone A1
-Per user instructions, **no pipeline code changes are made during this milestone review**. This document records the complete investigation, analysis, and architecture trade-offs for discussion prior to Phase B modeling.
+### Decision & Implementation (Milestone A1.2 & A1.3)
+Option A was approved and fully implemented via Decisions D1–D4, followed by pre-split symmetric-order mitigation in Milestone A1.3:
+1. **D1 (Directed Pairs):** Pairs are stored strictly as directed tuples `(drug1_id, drug2_id, label)`. Drug IDs are never swapped or alphabetically sorted. Drug1 always occupies the `#Drug1` template slot.
+2. **D2 (Leakage Unit):** `unordered_pair_id = f"{min(s1, s2)}|{max(s1, s2)}"` from canonical structure IDs serves as the cross-partition unit for Random and Cold-Pair (S1) splits, preventing any reverse-direction leakage into test/val sets.
+3. **D3 (Duplicate & Conflict Handling):**
+   - Reverse-direction pairs `(A, B, x)` and `(B, A, y)` are preserved as two valid distinct samples.
+   - Same-direction multi-label conflicts (289 pairs) are isolated to `data/processed/multilabel_pairs.csv`.
+   - Same directed pair with identical label keeps the first instance.
+4. **D4 (Directionality Metadata):** `label_map.csv` carries `is_symmetric` and `template_text`.
+5. **Milestone A1.3 (Symmetric-Order Mitigation):**
+   - For rows where `is_symmetric` is True, (drug1, drug2) order is deterministically set prior to splitting using `SHA-256(f"{seed}|{unordered_pair_id}")`.
+   - The first byte's parity decides whether the lexicographically smaller structure ID goes first (even) or second (odd).
+   - Directional rows are never touched.
+   - Symmetric pooled fraction of `Drug1_ID < Drug2_ID` dropped from **0.6300** to **0.4990** (~50.00% target), eliminating ordering artifact leakage without mutating the leak-free `unordered_pair_id`.
+   - Indexing safety was verified by `T-D10`: the 7 symmetric classes correspond to `{30, 32, 41, 48, 49, 55, 65}` in reindexed 0..85 space.

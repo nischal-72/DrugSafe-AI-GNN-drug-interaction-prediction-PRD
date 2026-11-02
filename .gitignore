@@ -32,3 +32,5 @@ htmlcov/
 
 # Ruff / Linting
 .ruff_cache/
+
+pitch.txt

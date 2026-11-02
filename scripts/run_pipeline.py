@@ -262,8 +262,9 @@ def run_pipeline(config_path: str = "configs/data.yaml") -> None:
     raw_pairs = df_raw[["Drug1_ID", "Drug2_ID", "Y"]].rename(
         columns={"Drug1_ID": "drug1_id", "Drug2_ID": "drug2_id", "Y": "label"}
     )
+    sym_seed = str(cfg.get("seed", 42))
     pairs_df, multilabel_pairs_df, struct_ml_df, label_map, pair_stats = build_pair_table(
-        raw_pairs, drug_to_struct
+        raw_pairs, drug_to_struct, sym_seed=sym_seed
     )
 
     pairs_df.to_parquet(processed_dir / "pairs.parquet", index=False)
@@ -296,6 +297,9 @@ def run_pipeline(config_path: str = "configs/data.yaml") -> None:
     print(f"  Struct-level multilabel directed pairs removed: {pair_stats['struct_multilabel_directed_keys_removed']}")
     print(f"  Self-pairs removed: drug={pair_stats['self_drug_pairs_count']}, structure={pair_stats['self_structure_pairs_count']}")
     print(f"  Class imbalance ratio: {pair_stats['imbalance_ratio']:.2f}")
+    sym_proc = pairs_df[pairs_df["is_symmetric"]]
+    pooled_proc = (sym_proc["drug1_id"] < sym_proc["drug2_id"]).mean() if len(sym_proc) > 0 else 0.0
+    print(f"  Post-mitigation symmetric pooled fraction (Drug1<Drug2): {pooled_proc:.4f} (target ~0.50)")
 
     # 5. Split generation (headline = seed 0; all K=5 partitions)
     print("\n[Step 5/6] Generating reproducible train/val/test splits (Random, S1, S2, S3)...")

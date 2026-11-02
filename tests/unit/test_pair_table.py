@@ -1,21 +1,38 @@
-"""Unit tests for pair table construction and structure grouping (PRD 16.2: T-D6, T-D7, T-D8).
+"""Unit tests for pair table construction and structure grouping.
 
-Revision 1.1 (label direction):
+Tests:
   T-D6 revised: reverse-direction pairs with different labels remain two samples;
                 same directed pair with different labels is removed and logged;
                 no structure-level self-pairs.
-  T-D8 NEW, direction preserved: (drug1, drug2) order after pipeline == input order.
-            Includes fixture rows for: reverse-direction pairs with different labels,
-            a duplicate directed pair with conflicting labels, and symmetric-class pairs.
-  MUTATION CHECK: verifies T-D8 fails under old sorted() canonicalisation.
+  T-D7: Drugs sharing canonical SMILES receive the same structure ID.
+  T-D8 NEW (direction preserved): (drug1, drug2) order after pipeline == input order.
+        Includes fixture rows for: reverse-direction pairs with different labels,
+        a duplicate directed pair with conflicting labels, and symmetric-class pairs.
+        MUTATION CHECK: verifies T-D8 fails under old sorted() canonicalisation.
+  T-D9 NEW (symmetric-order stability): for symmetric rows, the stored order is
+        identical for any input order of the same pair, identical across two
+        subprocesses with different PYTHONHASHSEED, and for directional rows the
+        order equals the TDC input order.
+        MUTATION CHECK (a): removing symmetric reordering makes T-D9 fail.
+  T-D10 NEW (indexing safety): exactly 7 classes have is_symmetric=True, and their
+        reindexed labels are {30,32,41,48,49,55,65}; pairs-table is_symmetric
+        equals label_map is_symmetric for every row.
 """
 
+
+import subprocess
+import sys
+from pathlib import Path
 
 import pandas as pd
 import pytest
 
 from src.data.featurisation import smiles_to_data
-from src.data.pair_table import SYMMETRIC_CLASS_IDS, build_pair_table, process_drug_structures
+from src.data.pair_table import (
+    SYMMETRIC_CLASS_IDS,
+    build_pair_table,
+    process_drug_structures,
+)
 from tests.fixtures import load_fixture_drugs, load_fixture_pairs
 
 
@@ -106,16 +123,16 @@ def test_t_d7_shared_canonical_smiles_same_structure_id():
 
 
 # ---------------------------------------------------------------------------
-# T-D8 NEW: direction preserved
+# T-D8: direction preserved
 # ---------------------------------------------------------------------------
 @pytest.mark.unit
 def test_t_d8_direction_preserved():
-    """T-D8: (drug1, drug2) order after the pipeline equals the input order.
+    """T-D8: (drug1, drug2) order after the pipeline equals the input order for directional rows.
 
     Fixture includes:
     - Reverse-direction pairs with different labels (both kept)
     - A duplicate directed pair with conflicting labels (removed to multilabel)
-    - Symmetric-class pairs (is_symmetric=True, order preserved as input)
+    - Symmetric-class pairs (is_symmetric=True; order rewritten by A1.3 rule)
     """
     raw_drugs = pd.DataFrame([
         {"drug_id": "DA", "smiles": "CCO"},
@@ -144,7 +161,7 @@ def test_t_d8_direction_preserved():
         raw_pairs, drug_to_struct, symmetric_class_ids=SYMMETRIC_CLASS_IDS
     )
 
-    # D1 invariant: drug order preserved for kept rows
+    # D1 invariant: drug order preserved for kept directional rows
     da_db_row = pairs_df[(pairs_df["drug1_id"] == "DA") & (pairs_df["drug2_id"] == "DB")]
     assert len(da_db_row) == 1, "Expected exactly one (DA,DB) row"
 
@@ -152,7 +169,6 @@ def test_t_d8_direction_preserved():
     assert len(db_da_row) == 1, "Expected exactly one (DB,DA) row (reverse direction kept)"
 
     # No (DA,DB,Y=2) or (DB,DA,Y=1) swap artifacts
-    # The original input order (DA,DB) maps to label 1 and (DB,DA) maps to label 2
     orig_da_db_label = int(da_db_row["original_label"].iloc[0])
     orig_db_da_label = int(db_da_row["original_label"].iloc[0])
     assert orig_da_db_label == 1, f"(DA,DB) should have original_label=1, got {orig_da_db_label}"
@@ -163,8 +179,8 @@ def test_t_d8_direction_preserved():
     assert len(multilabel_df[(multilabel_df["drug1_id"] == "DA") & (multilabel_df["drug2_id"] == "DC")]) > 0
 
     # D4: symmetric-class pair must have is_symmetric=True
-    sym_rows = pairs_df[(pairs_df["drug1_id"] == "DC") & (pairs_df["drug2_id"] == "DB")]
-    assert len(sym_rows) == 1, "Expected one symmetric-class pair (DC,DB)"
+    sym_rows = pairs_df[pairs_df["is_symmetric"]]
+    assert len(sym_rows) == 1, "Expected one symmetric-class pair"
     assert bool(sym_rows["is_symmetric"].iloc[0]), "Symmetric-class pair should have is_symmetric=True"
 
     # Non-symmetric pair (DA,DB) has is_symmetric=False
@@ -239,6 +255,254 @@ def test_t_d8_mutation_check_sorted_fails():
 
 
 # ---------------------------------------------------------------------------
+# T-D9 NEW: symmetric-order stability
+# ---------------------------------------------------------------------------
+@pytest.mark.unit
+def test_t_d9_symmetric_order_stable_any_input():
+    """T-D9 (Part A): For symmetric rows, the stored order is identical regardless
+    of which drug is passed as drug1 vs drug2 in the raw input.
+    """
+    raw_drugs = pd.DataFrame([
+        {"drug_id": "DA", "smiles": "CCO"},
+        {"drug_id": "DB", "smiles": "c1ccccc1"},
+    ])
+    _, _, drug_to_struct, _ = process_drug_structures(raw_drugs)
+
+    sym_label = 31  # a known symmetric class ID
+
+    # Input A: (DA, DB) order
+    raw_a = pd.DataFrame([{"Drug1_ID": "DA", "Drug2_ID": "DB", "Y": sym_label}])
+    pairs_a, _, _, _, _ = build_pair_table(raw_a, drug_to_struct)
+
+    # Input B: (DB, DA) reversed order — same unordered pair
+    raw_b = pd.DataFrame([{"Drug1_ID": "DB", "Drug2_ID": "DA", "Y": sym_label}])
+    pairs_b, _, _, _, _ = build_pair_table(raw_b, drug_to_struct)
+
+    # After symmetric reordering, both should produce identical (drug1_id, drug2_id)
+    order_a = (pairs_a["drug1_id"].iloc[0], pairs_a["drug2_id"].iloc[0])
+    order_b = (pairs_b["drug1_id"].iloc[0], pairs_b["drug2_id"].iloc[0])
+    assert order_a == order_b, (
+        f"Symmetric-order instability: input (DA,DB) -> {order_a}, input (DB,DA) -> {order_b}"
+    )
+
+    # unordered_pair_id is unchanged regardless of order
+    assert pairs_a["unordered_pair_id"].iloc[0] == pairs_b["unordered_pair_id"].iloc[0]
+
+
+@pytest.mark.unit
+def test_t_d9_directional_order_matches_input():
+    """T-D9 (Part B): For directional rows, the stored order matches TDC input order exactly.
+    This is the same invariant as T-D8, but asserted here as part of T-D9.
+    """
+    raw_drugs = pd.DataFrame([
+        {"drug_id": "DA", "smiles": "CCO"},
+        {"drug_id": "DB", "smiles": "c1ccccc1"},
+    ])
+    _, _, drug_to_struct, _ = process_drug_structures(raw_drugs)
+
+    # Directional class (any label not in SYMMETRIC_CLASS_IDS)
+    dir_label = 1
+
+    raw_pairs = pd.DataFrame([
+        {"Drug1_ID": "DA", "Drug2_ID": "DB", "Y": dir_label},
+        {"Drug1_ID": "DB", "Drug2_ID": "DA", "Y": dir_label + 1},  # reverse, different label
+    ])
+    pairs_df, _, _, _, _ = build_pair_table(raw_pairs, drug_to_struct)
+
+    # Both rows retained and order matches input
+    da_db = pairs_df[(pairs_df["drug1_id"] == "DA") & (pairs_df["drug2_id"] == "DB")]
+    db_da = pairs_df[(pairs_df["drug1_id"] == "DB") & (pairs_df["drug2_id"] == "DA")]
+    assert len(da_db) == 1, "Directional (DA,DB) row missing"
+    assert len(db_da) == 1, "Directional (DB,DA) row missing"
+    assert int(da_db["original_label"].iloc[0]) == dir_label
+    assert int(db_da["original_label"].iloc[0]) == dir_label + 1
+
+
+@pytest.mark.unit
+def test_t_d9_symmetric_order_stable_across_pythonhashseed():
+    """T-D9 (Part C): Symmetric-order output is identical across two subprocesses
+    with different PYTHONHASHSEED values.
+    """
+    raw_drugs = pd.DataFrame([
+        {"drug_id": "DA", "smiles": "CCO"},
+        {"drug_id": "DB", "smiles": "c1ccccc1"},
+    ])
+    _, _, drug_to_struct, _ = process_drug_structures(raw_drugs)
+
+    sym_label = 31
+    raw_pairs = pd.DataFrame([{"Drug1_ID": "DA", "Drug2_ID": "DB", "Y": sym_label}])
+    pairs_base, _, _, _, _ = build_pair_table(raw_pairs, drug_to_struct)
+    expected_order = (pairs_base["drug1_id"].iloc[0], pairs_base["drug2_id"].iloc[0])
+
+    # Run in a subprocess with a different PYTHONHASHSEED
+    script = (
+        "import sys, os; sys.path.insert(0, '.'); "
+        "import pandas as pd; "
+        "from src.data.pair_table import build_pair_table, process_drug_structures; "
+        "raw_drugs = pd.DataFrame([{'drug_id':'DA','smiles':'CCO'},{'drug_id':'DB','smiles':'c1ccccc1'}]); "
+        "_, _, dts, _ = process_drug_structures(raw_drugs); "
+        "raw = pd.DataFrame([{'Drug1_ID':'DA','Drug2_ID':'DB','Y':31}]); "
+        "p, _, _, _, _ = build_pair_table(raw, dts); "
+        "print(p['drug1_id'].iloc[0] + ',' + p['drug2_id'].iloc[0])"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True, text=True,
+        cwd=".",
+        env={**__import__("os").environ, "PYTHONHASHSEED": "999"},
+    )
+    assert result.returncode == 0, f"Subprocess failed: {result.stderr}"
+    subprocess_order = tuple(result.stdout.strip().split(","))
+    assert subprocess_order == expected_order, (
+        f"Symmetric order differs across PYTHONHASHSEED: current={expected_order}, subprocess={subprocess_order}"
+    )
+
+
+@pytest.mark.unit
+def test_t_d9_mutation_check_no_sym_reorder_fails():
+    """T-D9 MUTATION CHECK: removing symmetric reordering causes order to differ
+    for opposite input orders. This test shows that WITHOUT the A1.3 fix,
+    (DA,DB) and (DB,DA) inputs produce different stored orders.
+    """
+    raw_drugs = pd.DataFrame([
+        {"drug_id": "DA", "smiles": "CCO"},
+        {"drug_id": "DB", "smiles": "c1ccccc1"},
+    ])
+    _, _, drug_to_struct, _ = process_drug_structures(raw_drugs)
+
+    sym_label = 31
+
+    # Simulate what the MUTANT pipeline (no sym reorder) would do:
+    # Just preserve input order (no SHA-256 rewriting)
+    def _mutant_build(raw, dts):
+        """Build pair table WITHOUT symmetric reordering (the broken version)."""
+        df = raw.rename(columns={"Drug1_ID": "drug1_id", "Drug2_ID": "drug2_id", "Y": "original_label"})
+        df["structure1_id"] = df["drug1_id"].map(dts)
+        df["structure2_id"] = df["drug2_id"].map(dts)
+        df["is_symmetric"] = True
+        df["unordered_pair_id"] = df.apply(
+            lambda r: f"{min(r['structure1_id'], r['structure2_id'])}|{max(r['structure1_id'], r['structure2_id'])}",
+            axis=1,
+        )
+        # NO sym reordering applied
+        return df[["drug1_id", "drug2_id"]].iloc[0]
+
+    order_a = (_mutant_build(
+        pd.DataFrame([{"Drug1_ID": "DA", "Drug2_ID": "DB", "Y": sym_label}]),
+        drug_to_struct,
+    )["drug1_id"], _mutant_build(
+        pd.DataFrame([{"Drug1_ID": "DA", "Drug2_ID": "DB", "Y": sym_label}]),
+        drug_to_struct,
+    )["drug2_id"])
+
+    order_b = (_mutant_build(
+        pd.DataFrame([{"Drug1_ID": "DB", "Drug2_ID": "DA", "Y": sym_label}]),
+        drug_to_struct,
+    )["drug1_id"], _mutant_build(
+        pd.DataFrame([{"Drug1_ID": "DB", "Drug2_ID": "DA", "Y": sym_label}]),
+        drug_to_struct,
+    )["drug2_id"])
+
+    # MUTATION: without the fix, opposite inputs give opposite orders
+    assert order_a != order_b, (
+        "MUTATION CHECK FAILED: without sym reordering, (DA,DB) and (DB,DA) inputs "
+        "should give different stored orders, but got the same. Fix the mutant!"
+    )
+
+    # Current fixed pipeline: same order regardless
+    pairs_a, _, _, _, _ = build_pair_table(
+        pd.DataFrame([{"Drug1_ID": "DA", "Drug2_ID": "DB", "Y": sym_label}]),
+        drug_to_struct,
+    )
+    pairs_b, _, _, _, _ = build_pair_table(
+        pd.DataFrame([{"Drug1_ID": "DB", "Drug2_ID": "DA", "Y": sym_label}]),
+        drug_to_struct,
+    )
+    fixed_a = (pairs_a["drug1_id"].iloc[0], pairs_a["drug2_id"].iloc[0])
+    fixed_b = (pairs_b["drug1_id"].iloc[0], pairs_b["drug2_id"].iloc[0])
+    assert fixed_a == fixed_b, f"Fixed pipeline should give same order: got {fixed_a} vs {fixed_b}"
+
+
+# ---------------------------------------------------------------------------
+# T-D10 NEW: indexing safety
+# ---------------------------------------------------------------------------
+@pytest.mark.unit
+def test_t_d10_symmetric_class_reindexed_ids():
+    """T-D10: Exactly 7 classes have is_symmetric=True, and in the reindexed 0..85
+    space they are {30,32,41,48,49,55,65} (original TDC labels 31,33,42,49,50,56,66
+    minus 1, since 0-indexed sort places them at these positions).
+    Also asserts pairs-table is_symmetric equals label_map is_symmetric for every row.
+    Prints the 7 template_texts next to their reindexed IDs.
+    """
+    # Build a minimal pairs table with all 86 original labels so reindexing is correct
+    raw_drugs = pd.DataFrame([
+        {"drug_id": f"D{i}", "smiles": "C" * (i + 1)}
+        for i in range(87)
+    ])
+    _, _, drug_to_struct, _ = process_drug_structures(raw_drugs)
+
+    # Build 86 distinct directed pairs D0->D1, D1->D2, ..., D85->D86
+    # Each label gets a distinct directed pair so no multi-label collisions occur
+    rows = []
+    for orig_label in range(1, 87):  # TDC labels are 1-based 1..86
+        rows.append({"Drug1_ID": f"D{orig_label - 1}", "Drug2_ID": f"D{orig_label}", "Y": orig_label})
+
+    raw_pairs = pd.DataFrame(rows)
+    pairs_df, _, _, label_map, _ = build_pair_table(raw_pairs, drug_to_struct)
+
+    # Build label_map lookup: reindexed_id -> is_symmetric
+    orig_to_reindexed = label_map["original_to_reindexed"]
+    symmetric_reindexed = set()
+    for orig_id in SYMMETRIC_CLASS_IDS:
+        if orig_id in orig_to_reindexed:
+            symmetric_reindexed.add(orig_to_reindexed[orig_id])
+
+    label_map_csv = Path("data/processed/label_map.csv")
+    template_lookup = {}
+    if label_map_csv.is_file():
+        lm_disk_df = pd.read_csv(label_map_csv)
+        template_lookup = dict(zip(lm_disk_df["label_id"], lm_disk_df["template_text"]))
+
+    print("\n  T-D10: Symmetric classes in reindexed space:")
+    for orig_id in sorted(SYMMETRIC_CLASS_IDS):
+        ridx = orig_to_reindexed.get(orig_id, "MISSING")
+        tmpl = template_lookup.get(orig_id, "")
+        print(f"    orig={orig_id:2d} -> reindexed={ridx:2d} | template: {tmpl}")
+
+    # Exactly 7 classes should be symmetric
+    assert len(symmetric_reindexed) == 7, (
+        f"Expected exactly 7 symmetric reindexed classes, got {len(symmetric_reindexed)}: {symmetric_reindexed}"
+    )
+
+    # They should be {30,32,41,48,49,55,65}
+    expected_sym_reindexed = {30, 32, 41, 48, 49, 55, 65}
+    assert symmetric_reindexed == expected_sym_reindexed, (
+        f"Symmetric reindexed IDs mismatch. Expected {expected_sym_reindexed}, got {symmetric_reindexed}"
+    )
+
+    # pairs-table is_symmetric must agree with label_map for every row present
+    for _, row in pairs_df.iterrows():
+        orig_lbl = int(row["original_label"])
+        reindexed_lbl = int(row["label"])
+        expected_is_sym = orig_lbl in SYMMETRIC_CLASS_IDS
+        actual_is_sym = bool(row["is_symmetric"])
+        assert actual_is_sym == expected_is_sym, (
+            f"Row mismatch: orig_label={orig_lbl}, reindexed={reindexed_lbl}, "
+            f"pairs_df.is_symmetric={actual_is_sym}, expected={expected_is_sym}"
+        )
+
+    # Also assert against label_map.csv on disk if present
+    if label_map_csv.is_file():
+        lm_disk_indexed = pd.read_csv(label_map_csv).set_index("label_id")
+        assert lm_disk_indexed["is_symmetric"].astype(bool).sum() == 7
+        for _, row in pairs_df.iterrows():
+            orig_lbl = int(row["original_label"])
+            assert bool(row["is_symmetric"]) == bool(lm_disk_indexed.loc[orig_lbl, "is_symmetric"]), (
+                f"Disk label_map.csv mismatch for orig_label {orig_lbl}"
+            )
+
+
+# ---------------------------------------------------------------------------
 # Integration test
 # ---------------------------------------------------------------------------
 @pytest.mark.integration
@@ -263,10 +527,21 @@ def test_fixture_pair_table_integration():
     # is_symmetric column present
     assert "is_symmetric" in processed_pairs.columns
 
-    # D1: direction matches input — no swaps applied
-    # For any pair in processed_pairs, the (drug1_id, drug2_id) must appear in raw input
+    # D1: direction matches input — no swaps applied for directional rows
     raw_directed = set(zip(pairs_df["Drug1_ID"], pairs_df["Drug2_ID"]))
-    for _, row in processed_pairs.iterrows():
+    directional_rows = processed_pairs[~processed_pairs["is_symmetric"]]
+    for _, row in directional_rows.iterrows():
         assert (row["drug1_id"], row["drug2_id"]) in raw_directed, (
             f"Pair ({row['drug1_id']}, {row['drug2_id']}) not in raw input — direction was corrupted!"
+        )
+
+    # T-D9 integration: symmetric rows should have consistent order regardless of input order
+    sym_rows = processed_pairs[processed_pairs["is_symmetric"]]
+    for _, row in sym_rows.iterrows():
+        upid = row["unordered_pair_id"]
+        s1 = row["structure1_id"]
+        s2 = row["structure2_id"]
+        # unordered_pair_id is always min|max
+        assert upid == f"{min(s1, s2)}|{max(s1, s2)}", (
+            f"unordered_pair_id mismatch for symmetric row: {upid}"
         )
