@@ -9,6 +9,7 @@ Revision 1.1 (label direction) — Decision D2:
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+
 import numpy as np
 import pandas as pd
 
@@ -450,3 +451,93 @@ def generate_k_cold_drug_splits(
         )
         results.append(res)
     return results
+
+
+VALID_SPLIT_SEEDS: Dict[str, range] = {
+    "random": range(3),
+    "cold_pair_s1": range(3),
+    "cold_drug_s2": range(5),
+    "cold_drug_s3": range(5),
+}
+
+
+def get_split(
+    strategy: str,
+    seed: int,
+    data_dir: str | Path = "data",
+    pairs_df: Optional[pd.DataFrame] = None,
+) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Retrieve or generate train, val, test splits for given strategy and seed.
+
+    Valid strategies and seeds:
+      - random: 0..2
+      - cold_pair_s1: 0..2
+      - cold_drug_s2: 0..4
+      - cold_drug_s3: 0..4
+
+    Caches splits under data_dir/splits/<strategy>/seed_<seed>/.
+    Returns (train_df, val_df, test_df).
+    """
+    if strategy not in VALID_SPLIT_SEEDS:
+        raise ValueError(
+            f"Unknown split strategy '{strategy}'. Valid: {list(VALID_SPLIT_SEEDS.keys())}"
+        )
+    if seed not in VALID_SPLIT_SEEDS[strategy]:
+        max_seed = len(VALID_SPLIT_SEEDS[strategy]) - 1
+        raise ValueError(
+            f"Invalid seed {seed} for strategy '{strategy}'. Valid range: 0..{max_seed}"
+        )
+
+    base_splits_dir = Path(data_dir) / "splits"
+    cache_dir = base_splits_dir / strategy / f"seed_{seed}"
+    train_path = cache_dir / "train.parquet"
+    val_path = cache_dir / "val.parquet"
+    test_path = cache_dir / "test.parquet"
+
+    is_custom_df = pairs_df is not None
+    if not is_custom_df and train_path.is_file() and val_path.is_file() and test_path.is_file():
+        train_df = pd.read_parquet(train_path)
+        val_df = pd.read_parquet(val_path)
+        test_df = pd.read_parquet(test_path)
+        return train_df, val_df, test_df
+
+    if pairs_df is None:
+        pairs_file = Path(data_dir) / "processed" / "pairs.parquet"
+        if not pairs_file.is_file():
+            raise FileNotFoundError(f"Pairs file not found at {pairs_file}")
+        pairs_df = pd.read_parquet(pairs_file)
+
+    generators = {
+        "random": generate_random_split,
+        "cold_pair_s1": generate_cold_pair_s1_split,
+        "cold_drug_s2": generate_cold_drug_s2_split,
+        "cold_drug_s3": generate_cold_drug_s3_split,
+    }
+
+    result = generators[strategy](pairs_df, seed=seed)
+
+    # Check headline match for seed 0 on real data
+    if seed == 0 and not is_custom_df:
+        headline_dir = base_splits_dir / strategy
+        headline_train = headline_dir / "train.parquet"
+        if headline_train.is_file():
+            hl_train = pd.read_parquet(headline_train)
+            hl_val = pd.read_parquet(headline_dir / "val.parquet")
+            hl_test = pd.read_parquet(headline_dir / "test.parquet")
+            pd.testing.assert_frame_equal(result.train_pairs, hl_train)
+            pd.testing.assert_frame_equal(result.val_pairs, hl_val)
+            pd.testing.assert_frame_equal(result.test_pairs, hl_test)
+
+    # Cache split
+    if not is_custom_df:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        result.train_pairs.to_parquet(train_path, index=False)
+        result.val_pairs.to_parquet(val_path, index=False)
+        result.test_pairs.to_parquet(test_path, index=False)
+        result.discarded_pairs.to_parquet(cache_dir / "discarded.parquet", index=False)
+
+        import json
+        with open(cache_dir / "stats.json", "w", encoding="utf-8") as f:
+            json.dump(result.stats, f, indent=2)
+
+    return result.train_pairs, result.val_pairs, result.test_pairs

@@ -105,3 +105,22 @@ This document records architectural, data, and testing decisions made during the
 - **Decision:** Exactly 7 classes have `is_symmetric=True`. In original TDC 1-based labels they are `{31, 33, 42, 49, 50, 56, 66}`; in the reindexed 0..85 space they are `{30, 32, 41, 48, 49, 55, 65}`.
 - Added comprehensive unit test `T-D10` asserting that `pairs_df.is_symmetric` strictly equals `label_map.csv.is_symmetric` for every row, prints all 7 template texts beside their reindexed IDs, and verifies 0..85 reindexed values.
 
+## Phase A - Milestone A2 (Evaluation Harness & Baselines)
+
+### 14. XGBoost Early Stopping on Validation mlogloss (Deviation from FR-A8)
+- **Decision:** Use XGBoost's native `mlogloss` for tree-level early stopping (`early_stopping_rounds=10`), and subsequently compute and log validation macro-AUPRC on the selected model iteration.
+- **Rationale:** PRD FR-A8 specifies early stopping on validation macro-AUPRC. However, computing one-vs-rest macro-AUPRC across all 86 classes inside XGBoost's inner boosting callback requires Python callbacks after every boosting round, which slows down CPU/GPU training by an order of magnitude and creates edge cases when the validation partition lacks instances of some classes (e.g. in Cold-Drug S3). Native `mlogloss` is evaluated directly in C++/CUDA, provides a convex loss surrogate for calibration and ranking, and converges reliably. Validation macro-AUPRC is evaluated after stopping and logged in all run JSONs and summary tables.
+
+### 15. Order-Aware Baselines & Training Augmentation
+- **Decision:** Baselines construct order-preserving concatenated pair features `[f(drug1), f(drug2)]`. For training rows where `is_symmetric` is True, a reverse copy `(drug2, drug1)` is added with the identical label. Validation and test sets are evaluated strictly on their stored ordering.
+- **Rationale:** Aligns with FR-A5 and Decision D1. Concatenation maintains directional information for the 79 directional interaction classes, while training-time swap augmentation allows models to learn rotational invariance on the 7 symmetric classes without corrupting directional pairs.
+
+### 16. DeepDDI Reference Set & PCA Fitting (Train-Only Isolation)
+- **Decision:** The structural reference set for DeepDDI similarity profiles consists strictly of unique molecular structures appearing in the training split. PCA to 50 dimensions is fitted exclusively on the train similarity matrix. Self-similarity entries are zeroed.
+- **Rationale:** Prevents data leakage from validation or test drugs into baseline representations. Test structures are projected through the frozen training reference set and PCA model.
+
+### 17. Class Space & Absent Class Handling
+- **Decision:** All models return an `(N, 86)` probability distribution where rows sum to 1.0. For classes absent from the training partition, output probabilities are strictly 0.0.
+- **Rationale:** Guarantees uniform matrix dimensions and downstream inference contracts across all models and split strategies.
+
+

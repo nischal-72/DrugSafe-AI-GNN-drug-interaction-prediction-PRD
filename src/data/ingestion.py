@@ -1,12 +1,10 @@
 """Data ingestion module for DrugBank DDI dataset via PyTDC."""
 
-import json
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict
+
 import pandas as pd
 from tdc.multi_pred import DDI
-
-from src.utils.seed import set_seed
 
 
 def load_raw_drugbank(raw_dir: str | Path = "data/raw") -> pd.DataFrame:

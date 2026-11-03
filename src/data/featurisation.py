@@ -2,12 +2,10 @@
 
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-import numpy as np
-from rdkit import Chem
-import torch
-from torch_geometric.data import Data
 
-from src.utils.config import load_config
+import torch
+from rdkit import Chem
+from torch_geometric.data import Data
 
 
 class InvalidSmilesError(ValueError):

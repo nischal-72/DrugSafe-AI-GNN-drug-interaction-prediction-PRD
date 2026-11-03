@@ -22,7 +22,7 @@ ignore = ["E501", "E402"]
 
 [tool.coverage.run]
 source = ["src"]
-omit = ["*/train/*", "*/eval/*"]
+omit = ["*/train/*"]
 
 [tool.coverage.report]
 show_missing = true

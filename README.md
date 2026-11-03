@@ -37,6 +37,34 @@ Generate the comprehensive dataset and partition analysis markdown report (`resu
 python scripts/data_report.py
 ```
 
+### Running Baseline Evaluations (Phase A — Milestone A2)
+
+Run an individual baseline evaluation (e.g. Morgan XGBoost on cold-drug S3 seed 0):
+```bash
+python scripts/run_baseline.py --model morgan_xgb --strategy cold_drug_s3 --seed 0
+```
+
+Run smoke test on subsample locally (CPU-only):
+```bash
+python scripts/run_baseline.py --model morgan_xgb --strategy cold_drug_s3 --seed 0 --subsample 0.1 --smoke
+```
+
+Run the full matrix across all models, strategies, and seeds (resumable):
+```bash
+python scripts/run_matrix.py --device cpu
+```
+
+Aggregate run JSON results into summary CSV and Markdown tables:
+```bash
+python scripts/aggregate_results.py --results-dir results
+```
+
+Package processed data and splits with content manifest for Google Colab:
+```bash
+python scripts/pack_data.py
+python scripts/verify_data.py --manifest dist/manifest.json --data-dir data
+```
+
 ### Running Tests
 
 Run fast unit and integration tests (CI default):

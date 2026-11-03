@@ -26,14 +26,11 @@ unordered_pair_id remains min|max and is unchanged.
 """
 
 import hashlib
-import json
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
-from rdkit import Chem
 
-from src.data.featurisation import clean_and_canonicalize_smiles, InvalidSmilesError
+from src.data.featurisation import InvalidSmilesError, clean_and_canonicalize_smiles
 
 # The 7 symmetric interaction class IDs (1-based, as in TDC / label_map.csv)
 SYMMETRIC_CLASS_IDS: frozenset = frozenset({31, 33, 42, 49, 50, 56, 66})
