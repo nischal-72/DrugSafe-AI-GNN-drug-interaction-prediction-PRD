@@ -12,9 +12,9 @@ ENV/
 env/
 
 # Project Data & Artifacts
-data/
-results/
-checkpoints/
+/data/
+/results/
+/checkpoints/
 *.pt
 *.pth
 
