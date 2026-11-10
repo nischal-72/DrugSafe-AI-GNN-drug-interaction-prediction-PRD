@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import Any, Dict
 
 import pandas as pd
-from tdc.multi_pred import DDI
 
 
 def load_raw_drugbank(raw_dir: str | Path = "data/raw") -> pd.DataFrame:
@@ -16,6 +15,8 @@ def load_raw_drugbank(raw_dir: str | Path = "data/raw") -> pd.DataFrame:
     Returns:
         DataFrame containing columns: Drug1_ID, Drug1, Drug2_ID, Drug2, Y.
     """
+    from tdc.multi_pred import DDI
+
     path = Path(raw_dir)
     path.mkdir(parents=True, exist_ok=True)
     ddi = DDI(name="DrugBank", path=str(path))

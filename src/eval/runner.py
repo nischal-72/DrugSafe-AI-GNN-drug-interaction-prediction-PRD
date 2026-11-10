@@ -81,6 +81,12 @@ def get_library_versions() -> Dict[str, str]:
         versions["rdkit"] = rdkit.__version__
     except ImportError:
         pass
+    try:
+        import torch_geometric
+
+        versions["torch_geometric"] = torch_geometric.__version__
+    except ImportError:
+        pass
     return versions
 
 
