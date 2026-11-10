@@ -27,3 +27,5 @@ class RunResult(BaseModel):
     device: str = Field(default="cpu", description="Compute device (cpu or cuda)")
     library_versions: Dict[str, str] = Field(default_factory=dict, description="Key package versions")
     test_probs_path: Optional[str] = Field(default=None, description="Relative path to test probabilities npz file")
+    training_curve: Optional[List[Dict[str, Any]]] = Field(default=None, description="Per-epoch training and validation curves")
+    confidence_intervals: Optional[Dict[str, Any]] = Field(default=None, description="Bootstrap confidence intervals")

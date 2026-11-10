@@ -123,4 +123,11 @@ This document records architectural, data, and testing decisions made during the
 - **Decision:** All models return an `(N, 86)` probability distribution where rows sum to 1.0. For classes absent from the training partition, output probabilities are strictly 0.0.
 - **Rationale:** Guarantees uniform matrix dimensions and downstream inference contracts across all models and split strategies.
 
+## Phase A - Milestone A3a (GNN Encoder, Siamese Pair Model, Training Loop)
+
+### 18. Molecular Graph Edge Dimension Alignment
+- **Decision:** All molecular graphs in `data/graphs/` and the aggregated in-memory graph store `data/graphs_store.pt` are standardized to 45 node dimensions and 13 edge dimensions, exactly matching `configs/featurisation.yaml`.
+- **Rationale:** An earlier caching optimization check in Milestone A1 skipped re-featurising 164 molecular graphs that had 12-dim edge features generated under an older schema. While pairwise independent forward passes succeeded, batch collation via `torch_geometric.data.Batch.from_data_list` failed with tensor shape mismatch along dimension 1. Re-featurising all 1,684 graphs using canonical `smiles_to_data` ensures consistent tensor shapes (45 node features, 13 bond features for all 1,669 bonded molecules) across the dataset and enables fast batch collation without runtime padding overhead.
+
+
 

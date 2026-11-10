@@ -46,7 +46,7 @@ def pack_data(
     output_zip.parent.mkdir(parents=True, exist_ok=True)
     manifest: Dict[str, Any] = {"files": {}}
 
-    dirs_to_pack = [data_dir / "processed", data_dir / "splits"]
+    dirs_to_pack = [data_dir / "processed", data_dir / "splits", data_dir / "graphs"]
     all_files = []
 
     for d in dirs_to_pack:

@@ -11,7 +11,7 @@ if str(repo_root) not in sys.path:
 from src.data.splits import VALID_SPLIT_SEEDS
 from src.eval.runner import run_single_baseline
 
-ALL_MODELS = ["majority", "morgan_xgb", "deepddi_style"]
+ALL_MODELS = ["majority", "morgan_xgb", "deepddi_style", "gnn_siamese"]
 ALL_STRATEGIES = ["random", "cold_pair_s1", "cold_drug_s2", "cold_drug_s3"]
 
 

@@ -209,6 +209,21 @@ def run_single_baseline(
             structure_smiles=structure_smiles,
             data_dir=data_dir,
         )
+    elif model_name == "gnn_siamese":
+        from src.train.trainer import SiameseGNNBaseline
+
+        model = SiameseGNNBaseline(
+            device=device,
+            seed=model_seed,
+            checkpoint_dir=Path(results_dir).parent / "checkpoints",
+            **chosen_config,
+        )
+        model.fit(
+            train_df,
+            val_df=val_df,
+            data_dir=data_dir,
+            checkpoint_name=f"gnn_siamese_{strategy}_seed_{split_seed}.pt",
+        )
     else:
         raise ValueError(f"Unknown baseline model: {model_name}")
 
@@ -232,6 +247,7 @@ def run_single_baseline(
         seed=model_seed,
     )
     per_class_table = metrics.pop("per_class_table")
+    ci_data = metrics.pop("confidence_intervals", None)
 
     # 6. Save test probabilities if requested
     test_probs_path: Optional[str] = None
@@ -243,6 +259,7 @@ def run_single_baseline(
         test_probs_path = str(probs_file.as_posix())
 
     runtime = round(time.time() - t0, 3)
+    training_curve = getattr(model, "training_curve_", None)
 
     # 7. Construct and write RunResult
     run_result = RunResult(
@@ -265,6 +282,8 @@ def run_single_baseline(
         device=device,
         library_versions=get_library_versions(),
         test_probs_path=test_probs_path,
+        training_curve=training_curve,
+        confidence_intervals=ci_data,
     )
 
     out_file = Path(results_dir) / "runs" / model_name / strategy / f"seed_{split_seed}.json"

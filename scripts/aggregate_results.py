@@ -58,7 +58,11 @@ def aggregate_runs(results_dir: Path) -> Tuple[pd.DataFrame, pd.DataFrame]:
 
     # Group by model and strategy
     summary_rows = []
-    models = sorted(df["model"].unique())
+    preferred_order = ["majority", "morgan_xgb", "deepddi_style", "gnn_siamese"]
+    found_models = df["model"].unique().tolist()
+    models = [m for m in preferred_order if m in found_models] + [
+        m for m in sorted(found_models) if m not in preferred_order
+    ]
     strategies = ["random", "cold_pair_s1", "cold_drug_s2", "cold_drug_s3"]
 
     for model in models:

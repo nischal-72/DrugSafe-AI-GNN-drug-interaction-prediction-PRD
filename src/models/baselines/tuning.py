@@ -24,6 +24,11 @@ TUNING_CANDIDATES: Dict[str, List[Dict[str, Any]]] = {
         {"hidden_dim": 512, "dropout": 0.30, "lr": 1e-3, "max_epochs": 40},
         {"hidden_dim": 128, "dropout": 0.10, "lr": 5e-4, "max_epochs": 40},
     ],
+    "gnn_siamese": [
+        {"hidden_dim": 128, "num_layers": 4, "dropout": 0.1, "lr": 1e-3, "max_epochs": 60},
+        {"hidden_dim": 256, "num_layers": 4, "dropout": 0.2, "lr": 5e-4, "max_epochs": 60},
+        {"hidden_dim": 128, "num_layers": 3, "dropout": 0.1, "lr": 1e-3, "max_epochs": 60},
+    ],
     "majority": [{}],
 }
 
@@ -37,6 +42,11 @@ SMOKE_TUNING_CANDIDATES: Dict[str, List[Dict[str, Any]]] = {
         {"hidden_dim": 64, "dropout": 0.10, "lr": 1e-3, "max_epochs": 2},
         {"hidden_dim": 128, "dropout": 0.20, "lr": 1e-3, "max_epochs": 2},
         {"hidden_dim": 32, "dropout": 0.00, "lr": 1e-3, "max_epochs": 2},
+    ],
+    "gnn_siamese": [
+        {"hidden_dim": 64, "num_layers": 3, "dropout": 0.1, "lr": 1e-3, "max_epochs": 3},
+        {"hidden_dim": 32, "num_layers": 2, "dropout": 0.0, "lr": 1e-3, "max_epochs": 3},
+        {"hidden_dim": 64, "num_layers": 2, "dropout": 0.2, "lr": 1e-3, "max_epochs": 3},
     ],
     "majority": [{}],
 }
@@ -98,6 +108,14 @@ def tune_baseline(
                 )
             elif model_name == "deepddi_style":
                 model = DeepDDIStyleBaseline(
+                    device=device,
+                    seed=seed,
+                    **cfg,
+                )
+            elif model_name == "gnn_siamese":
+                from src.train.trainer import SiameseGNNBaseline
+
+                model = SiameseGNNBaseline(
                     device=device,
                     seed=seed,
                     **cfg,

@@ -18,7 +18,7 @@ def main() -> None:
         "--model",
         type=str,
         required=True,
-        choices=["majority", "morgan_xgb", "deepddi_style"],
+        choices=["majority", "morgan_xgb", "deepddi_style", "gnn_siamese"],
         help="Baseline model architecture",
     )
     parser.add_argument(

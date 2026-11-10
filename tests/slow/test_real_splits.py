@@ -4,11 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from src.data.splits import load_split_result
+from src.data.splits import VALID_SPLIT_SEEDS, get_split, load_split_result
 
 
 @pytest.mark.slow
-def test_real_splits_invariants():
+def test_real_splits_headline_invariants():
     """Verify split leakage invariants against REAL DrugBank dataset partitions in data/splits/."""
     splits_base = Path("data/splits")
     assert splits_base.is_dir(), "data/splits directory does not exist. Run scripts/run_pipeline.py first."
@@ -70,7 +70,64 @@ def test_real_splits_invariants():
         assert row["structure1_id"] in val_drugs_s3
         assert row["structure2_id"] in val_drugs_s3
 
-    print("\n[Passed] All split invariants verified successfully on real generated partitions!")
+    print("\n[Passed] All split invariants verified successfully on real generated headline partitions!")
+
+
+@pytest.mark.slow
+def test_real_splits_all_seeds_and_strategies():
+    """Verify split invariants across all 16 seeds and strategies exposed by get_split.
+
+    Asserts:
+      - T-S1..T-S4 style invariants for all seeds.
+      - No unordered_pair_id appears in two partitions for random and S1.
+      - Prints per-seed number of classes present in test split.
+    """
+    class_counts = {}
+    for strategy, seeds in VALID_SPLIT_SEEDS.items():
+        for seed in seeds:
+            train_df, val_df, test_df = get_split(strategy, seed)
+
+            u_train = set(train_df["unordered_pair_id"])
+            u_val = set(val_df["unordered_pair_id"])
+            u_test = set(test_df["unordered_pair_id"])
+
+            train_drugs = set(train_df["structure1_id"]).union(set(train_df["structure2_id"]))
+            val_drugs = set(val_df["structure1_id"]).union(set(val_df["structure2_id"]))
+            test_drugs = set(test_df["structure1_id"]).union(set(test_df["structure2_id"]))
+
+            n_test_classes = int(test_df["label"].nunique())
+            class_counts[f"{strategy}_seed_{seed}"] = n_test_classes
+            print(f"[Split Test] {strategy} seed {seed}: test_pairs={len(test_df)}, test_classes={n_test_classes}/86")
+
+            # Invariant: No unordered_pair_id appears in two partitions for random and S1
+            if strategy in ("random", "cold_pair_s1"):
+                assert u_train.isdisjoint(u_val), f"{strategy} seed {seed}: train and val unordered_pair_id overlap!"
+                assert u_train.isdisjoint(u_test), f"{strategy} seed {seed}: train and test unordered_pair_id overlap!"
+                assert u_val.isdisjoint(u_test), f"{strategy} seed {seed}: val and test unordered_pair_id overlap!"
+
+            # S1 Invariant: Every test drug occurs in some training pair
+            if strategy == "cold_pair_s1":
+                for s1, s2 in zip(test_df["structure1_id"], test_df["structure2_id"]):
+                    assert s1 in train_drugs and s2 in train_drugs, (
+                        f"S1 seed {seed}: test pair ({s1}, {s2}) contains drug unseen in training pairs!"
+                    )
+
+            # S2 Invariant: Every test pair has exactly one held-out drug and one seen in train
+            elif strategy == "cold_drug_s2":
+                for s1, s2 in zip(test_df["structure1_id"], test_df["structure2_id"]):
+                    s1_in = s1 in train_drugs
+                    s2_in = s2 in train_drugs
+                    assert (s1_in and not s2_in) or (s2_in and not s1_in), (
+                        f"S2 seed {seed}: test pair ({s1}, {s2}) does not have exactly one drug in train!"
+                    )
+
+            # S3 Invariant: Train, val, and test drug sets are pairwise disjoint
+            elif strategy == "cold_drug_s3":
+                assert train_drugs.isdisjoint(val_drugs), f"S3 seed {seed}: train and val drug sets overlap!"
+                assert train_drugs.isdisjoint(test_drugs), f"S3 seed {seed}: train and test drug sets overlap!"
+                assert val_drugs.isdisjoint(test_drugs), f"S3 seed {seed}: val and test drug sets overlap!"
+
+    assert len(class_counts) == 16
 
 
 @pytest.mark.slow
