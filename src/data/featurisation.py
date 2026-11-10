@@ -304,9 +304,27 @@ def save_graph(data: Data, path: str | Path) -> None:
     torch.save(data, p)
 
 
-def load_graph(path: str | Path) -> Data:
-    """Load PyG Data object from disk."""
+def load_graph(
+    path: str | Path,
+    expected_node_dim: int = 45,
+    expected_edge_dim: int = 13,
+) -> Data:
+    """Load PyG Data object from disk and validate feature dimensions."""
     p = Path(path)
     if not p.is_file():
         raise FileNotFoundError(f"Graph file not found: {p}")
-    return torch.load(p, weights_only=False)
+    data = torch.load(p, weights_only=False)
+    if data.x is not None and (data.x.ndim != 2 or data.x.shape[1] != expected_node_dim):
+        actual = data.x.shape[1] if data.x.ndim == 2 else tuple(data.x.shape)
+        raise ValueError(
+            f"Graph at {p} has node feature dim {actual}, expected {expected_node_dim}. "
+            "Stale cache detected! Re-featurise graphs with configs/featurisation.yaml."
+        )
+    if data.edge_attr is not None and data.edge_attr.numel() > 0:
+        if data.edge_attr.ndim != 2 or data.edge_attr.shape[1] != expected_edge_dim:
+            actual = data.edge_attr.shape[1] if data.edge_attr.ndim == 2 else tuple(data.edge_attr.shape)
+            raise ValueError(
+                f"Graph at {p} has edge feature dim {actual}, expected {expected_edge_dim}. "
+                "Stale cache detected! Re-featurise graphs with configs/featurisation.yaml."
+            )
+    return data

@@ -252,3 +252,34 @@ def test_t_l3_unique_structure_path_equals_per_pair(default_model, sample_graphs
     assert torch.allclose(logits_unique, logits_per_pair, atol=1e-5), (
         f"Unique-structure path does not match per-pair path! Max diff: {(logits_unique - logits_per_pair).abs().max()}"
     )
+
+
+@pytest.mark.unit
+def test_t_m12_stale_graph_cache_fails_loudly(sample_graphs, tmp_path):
+    """T-M12: Graph dimension validation fails loudly on stale caches (e.g. 12-dim edges or mismatched nodes)."""
+    from src.data.featurisation import load_graph, save_graph
+    from src.models.gnn.dataset import validate_graph_feature_dims
+
+    base_graph = sample_graphs["S_aspirin"].clone()
+
+    # Valid graph passes
+    validate_graph_feature_dims(base_graph, "S_aspirin")
+
+    # Stale graph with 12-dim edges (old featurisation schema)
+    stale_edge_graph = base_graph.clone()
+    stale_edge_graph.edge_attr = torch.randn(stale_edge_graph.num_edges, 12)
+    with pytest.raises(ValueError, match="edge feature dim.*expected 13"):
+        validate_graph_feature_dims(stale_edge_graph, "stale_drug")
+
+    # Stale graph with wrong node dim
+    stale_node_graph = base_graph.clone()
+    stale_node_graph.x = torch.randn(stale_node_graph.num_nodes, 40)
+    with pytest.raises(ValueError, match="node feature dim.*expected 45"):
+        validate_graph_feature_dims(stale_node_graph, "stale_drug")
+
+    # load_graph validation on disk
+    bad_file = tmp_path / "bad_graph.pt"
+    save_graph(stale_edge_graph, bad_file)
+    with pytest.raises(ValueError, match="edge feature dim.*expected 13"):
+        load_graph(bad_file)
+

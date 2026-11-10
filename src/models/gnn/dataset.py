@@ -15,10 +15,39 @@ logger = logging.getLogger(__name__)
 _IN_MEMORY_GRAPH_STORE: Dict[str, Data] = {}
 
 
+def validate_graph_feature_dims(
+    graph: Data,
+    structure_id: str,
+    expected_node_dim: int = 45,
+    expected_edge_dim: int = 13,
+) -> None:
+    """Validate that graph node and edge tensor dimensions match configuration.
+
+    Raises:
+        ValueError: If graph node_dim != expected_node_dim or edge_dim != expected_edge_dim.
+    """
+    if graph.x is not None:
+        if graph.x.ndim != 2 or graph.x.shape[1] != expected_node_dim:
+            actual = graph.x.shape[1] if graph.x.ndim == 2 else tuple(graph.x.shape)
+            raise ValueError(
+                f"Graph '{structure_id}' has node feature dim {actual}, expected {expected_node_dim} "
+                "per configs/featurisation.yaml. Stale graph cache detected!"
+            )
+    if graph.edge_attr is not None and graph.edge_attr.numel() > 0:
+        if graph.edge_attr.ndim != 2 or graph.edge_attr.shape[1] != expected_edge_dim:
+            actual = graph.edge_attr.shape[1] if graph.edge_attr.ndim == 2 else tuple(graph.edge_attr.shape)
+            raise ValueError(
+                f"Graph '{structure_id}' has edge feature dim {actual}, expected {expected_edge_dim} "
+                "per configs/featurisation.yaml. Stale graph cache detected!"
+            )
+
+
 def load_graph_store(
     graphs_dir: Union[str, Path] = "data/graphs",
     structure_ids: Optional[Iterable[str]] = None,
     use_cache: bool = True,
+    expected_node_dim: int = 45,
+    expected_edge_dim: int = 13,
 ) -> Dict[str, Data]:
     """Load cached molecular graphs into an in-memory dictionary structure_id -> PyG Data.
 
@@ -26,6 +55,8 @@ def load_graph_store(
         graphs_dir: Directory containing individual <structure_id>.pt files.
         structure_ids: Optional subset of structure IDs to load. If None, loads all available.
         use_cache: If True, uses process-level in-memory cache to avoid duplicate disk I/O.
+        expected_node_dim: Expected node feature dimension (default 45).
+        expected_edge_dim: Expected edge feature dimension (default 13).
 
     Returns:
         Dictionary mapping structure_id to torch_geometric.data.Data object.
@@ -42,6 +73,8 @@ def load_graph_store(
             logger.info("Loading consolidated graph store from %s", consolidated_path)
             loaded = torch.load(consolidated_path, weights_only=False)
             if isinstance(loaded, dict):
+                for sid, g in loaded.items():
+                    validate_graph_feature_dims(g, sid, expected_node_dim, expected_edge_dim)
                 _IN_MEMORY_GRAPH_STORE.update(loaded)
         except Exception as e:
             logger.warning("Could not load consolidated graph store: %s", e)
@@ -54,7 +87,9 @@ def load_graph_store(
         for sid in missing:
             fpath = graphs_dir / f"{sid}.pt"
             if fpath.is_file():
-                _IN_MEMORY_GRAPH_STORE[sid] = torch.load(fpath, weights_only=False)
+                g = torch.load(fpath, weights_only=False)
+                validate_graph_feature_dims(g, sid, expected_node_dim, expected_edge_dim)
+                _IN_MEMORY_GRAPH_STORE[sid] = g
             else:
                 raise FileNotFoundError(f"Graph file for structure {sid} not found at {fpath}")
 
@@ -67,7 +102,9 @@ def load_graph_store(
         if not graphs_dir.is_dir():
             raise FileNotFoundError(f"Graphs directory {graphs_dir} does not exist.")
         for p in graphs_dir.glob("*.pt"):
-            _IN_MEMORY_GRAPH_STORE[p.stem] = torch.load(p, weights_only=False)
+            g = torch.load(p, weights_only=False)
+            validate_graph_feature_dims(g, p.stem, expected_node_dim, expected_edge_dim)
+            _IN_MEMORY_GRAPH_STORE[p.stem] = g
 
     return _IN_MEMORY_GRAPH_STORE
 
