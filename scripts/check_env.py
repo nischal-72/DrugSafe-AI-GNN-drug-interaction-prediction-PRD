@@ -19,6 +19,10 @@ if str(repo_root) not in sys.path:
 
 def main() -> int:
     try:
+        from rdkit import RDLogger
+
+        RDLogger.DisableLog("rdApp.*")
+
         print("=" * 60)
         print("DrugSafe AI — Environment Verification (check_env.py)")
         print("=" * 60)

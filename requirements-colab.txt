@@ -1,2 +1,2 @@
-rdkit
-torch_geometric
+rdkit==2026.09.1
+torch_geometric==2.8.1

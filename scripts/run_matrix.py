@@ -8,8 +8,12 @@ repo_root = Path(__file__).resolve().parent.parent
 if str(repo_root) not in sys.path:
     sys.path.insert(0, str(repo_root))
 
+from rdkit import RDLogger
+
 from src.data.splits import VALID_SPLIT_SEEDS
 from src.eval.runner import run_single_baseline
+
+RDLogger.DisableLog("rdApp.*")
 
 ALL_MODELS = ["majority", "morgan_xgb", "deepddi_style", "gnn_siamese"]
 ALL_STRATEGIES = ["random", "cold_pair_s1", "cold_drug_s2", "cold_drug_s3"]

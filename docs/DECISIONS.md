@@ -125,9 +125,10 @@ This document records architectural, data, and testing decisions made during the
 
 ## Phase A - Milestone A3a (GNN Encoder, Siamese Pair Model, Training Loop)
 
-### 18. Molecular Graph Edge Dimension Alignment
-- **Decision:** All molecular graphs in `data/graphs/` and the aggregated in-memory graph store `data/graphs_store.pt` are standardized to 45 node dimensions and 13 edge dimensions, exactly matching `configs/featurisation.yaml`.
-- **Rationale:** An earlier caching optimization check in Milestone A1 skipped re-featurising 164 molecular graphs that had 12-dim edge features generated under an older schema. While pairwise independent forward passes succeeded, batch collation via `torch_geometric.data.Batch.from_data_list` failed with tensor shape mismatch along dimension 1. Re-featurising all 1,684 graphs using canonical `smiles_to_data` ensures consistent tensor shapes (45 node features, 13 bond features for all 1,669 bonded molecules) across the dataset and enables fast batch collation without runtime padding overhead.
+### 18. Molecular Graph Feature Dimensions (45/13 vs 41/10) & Cache Alignment
+- **Decision:** All molecular graphs in `data/graphs/` and the aggregated in-memory graph store `data/graphs_store.pt` are standardized to **45 node dimensions** and **13 edge dimensions**, exactly matching `configs/featurisation.yaml`.
+- **Difference from Original 41/10 Estimate:** The early PRD estimate (41 node, 10 edge) assumed 1-dim scalar flags for booleans and omitted `other` fallback buckets on several categorical encodings. In `configs/featurisation.yaml`, all categorical features use explicit `allow_other: true` buckets and boolean flags (`is_aromatic`, `is_in_ring`, `is_conjugated`) are 2-dim one-hot vectors `[False, True]`, yielding `12+7+6+6+2+6+2+4 = 45` node dims and `5+2+2+4 = 13` edge dims.
+- **Rationale:** An earlier caching optimization check in Milestone A1 skipped re-featurising 164 molecular graphs that had 12-dim edge features generated under an older schema. While pairwise independent forward passes succeeded, batch collation via `torch_geometric.data.Batch.from_data_list` failed with tensor shape mismatch along dimension 1. Re-featurising all 1,684 graphs using canonical `smiles_to_data` ensures consistent tensor shapes (45 node features, 13 bond features) across the dataset, and `load_graph` / `load_graph_store` now validate these dimensions loudly on load (test `T-L6`).
 
 
 

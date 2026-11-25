@@ -255,8 +255,8 @@ def test_t_l3_unique_structure_path_equals_per_pair(default_model, sample_graphs
 
 
 @pytest.mark.unit
-def test_t_m12_stale_graph_cache_fails_loudly(sample_graphs, tmp_path):
-    """T-M12: Graph dimension validation fails loudly on stale caches (e.g. 12-dim edges or mismatched nodes)."""
+def test_t_l6_stale_graph_cache_fails_loudly(sample_graphs, tmp_path):
+    """T-L6: Graph dimension validation fails loudly on stale caches (e.g. 12-dim edges or mismatched nodes)."""
     from src.data.featurisation import load_graph, save_graph
     from src.models.gnn.dataset import validate_graph_feature_dims
 

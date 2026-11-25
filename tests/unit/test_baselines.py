@@ -250,3 +250,23 @@ def test_t_r1_smoke_run_writes_schema_valid_json(tmp_path, fixture_data):
     )
     out_ddi = res_dir / "runs" / "deepddi_style" / "random" / "seed_0.json"
     assert out_ddi.is_file()
+
+
+@pytest.mark.unit
+def test_rdkit_disable_log_preserves_morgan_fingerprints(fixture_data):
+    """Silencing RDKit logs via RDLogger.DisableLog('rdApp.*') does not alter Morgan fingerprints."""
+    from rdkit import RDLogger
+
+    from src.models.baselines.features import _FP_CACHE, compute_morgan_fingerprints
+
+    _, smi_map = fixture_data
+    _FP_CACHE.clear()
+    fps_before = compute_morgan_fingerprints(smi_map, n_bits=1024, radius=2)
+
+    RDLogger.DisableLog("rdApp.*")
+    _FP_CACHE.clear()
+    fps_after = compute_morgan_fingerprints(smi_map, n_bits=1024, radius=2)
+
+    assert set(fps_before) == set(fps_after)
+    for sid in fps_before:
+        assert np.array_equal(fps_before[sid][1], fps_after[sid][1]), f"Fingerprint changed for {sid}"

@@ -13,7 +13,9 @@ env/
 
 # Project Data & Artifacts
 /data/
+/drugsafe_data/
 /results/
+/results_backup/
 /checkpoints/
 /dist/
 *.zip

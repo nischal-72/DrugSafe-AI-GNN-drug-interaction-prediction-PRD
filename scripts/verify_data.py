@@ -10,13 +10,14 @@ if str(repo_root) not in sys.path:
     sys.path.insert(0, str(repo_root))
 
 from scripts.pack_data import compute_content_hash
+from src.data.featurisation import load_graph
 
 
 def verify_manifest(
     manifest_path: Path = Path("manifest.json"),
     data_dir: Path = Path("data"),
 ) -> bool:
-    """Verify that all files in manifest exist and have matching content hashes."""
+    """Verify that all files in manifest exist, match content hashes, and graphs have 45/13 dims."""
     if not manifest_path.is_file():
         # Check if manifest is inside data or dist
         alt_paths = [data_dir / "manifest.json", Path("dist/manifest.json")]
@@ -37,6 +38,7 @@ def verify_manifest(
     print(f"Verifying {len(files)} files against manifest {manifest_path}...")
 
     failures = []
+    graph_count = 0
     for rel_path, expected in files.items():
         target = data_dir / rel_path
         if not target.is_file():
@@ -48,6 +50,19 @@ def verify_manifest(
             failures.append(
                 f"Hash mismatch on {rel_path}: expected {expected['hash'][:10]}, got {actual['hash'][:10]}"
             )
+            continue
+
+        if rel_path.startswith("graphs/") and target.suffix == ".pt":
+            graph_count += 1
+            try:
+                g = load_graph(target, expected_node_dim=45, expected_edge_dim=13)
+                if g.edge_attr is not None and (g.edge_attr.ndim != 2 or g.edge_attr.shape[1] != 13):
+                    failures.append(f"Graph {rel_path} has edge_attr shape {tuple(g.edge_attr.shape)}, expected (*, 13)")
+            except Exception as exc:
+                failures.append(f"Graph validation failed on {rel_path}: {exc}")
+
+    if graph_count == 0:
+        failures.append("No graph files (graphs/*.pt) found in manifest.")
 
     if failures:
         print(f"\n[FAIL] {len(failures)} verification failures:")
@@ -55,7 +70,10 @@ def verify_manifest(
             print(f"  - {fail}")
         return False
 
-    print(f"[OK] All {len(files)} data files verified successfully with matching content hashes.")
+    print(
+        f"[OK] All {len(files)} data files (including {graph_count} graphs with node_dim=45, edge_dim=13) "
+        "verified successfully."
+    )
     return True
 
 
