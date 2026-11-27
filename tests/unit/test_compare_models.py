@@ -131,3 +131,4 @@ def test_t_e11_compare_models_paired_class_matched_and_drop(tmp_path: Path):
     assert "Paired Comparison" in content
     assert "Class-Matched Paired Comparison" in content
     assert "Class-Matched Random-to-S3 Drop" in content
+
