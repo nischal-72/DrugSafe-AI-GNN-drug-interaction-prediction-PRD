@@ -1,0 +1,22 @@
+MACHINE SPECIFICATIONS & POWER CONFIGURATION
+==============================================
+OS: Microsoft Windows 11 Home Single Language, Version 10.0.26300 Build 26300 (x64)
+GPU: NVIDIA GeForce RTX 4050 Laptop GPU
+VRAM: 6141 MiB (~6 GB)
+NVIDIA Driver Version: 572.40
+CUDA Supported: 12.8
+CPU: Intel(R) Core(TM) 5 210H
+Physical Cores: 8
+Logical Processors: 12
+Total RAM: 16,003 MB (15.63 GB)
+Free Disk (C:): 236.31 GB (253,731,246,080 bytes)
+
+Power Plan & Sleep Configuration:
+Commands used:
+  powercfg /duplicatescheme 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
+  powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
+  powercfg /change standby-timeout-ac 0
+  powercfg /change hibernate-timeout-ac 0
+Active Power Scheme: High performance (8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c)
+AC Standby Timeout: 0 (disabled)
+AC Hibernate Timeout: 0 (disabled)

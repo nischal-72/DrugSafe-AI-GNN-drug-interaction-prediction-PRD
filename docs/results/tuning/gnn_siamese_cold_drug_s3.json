@@ -1,0 +1,14 @@
+{
+  "model": "gnn_siamese",
+  "strategy": "cold_drug_s3",
+  "seed": 42,
+  "smoke": false,
+  "best_config": {
+    "hidden_dim": 128,
+    "num_layers": 3,
+    "dropout": 0.1,
+    "lr": 0.001,
+    "max_epochs": 60
+  },
+  "best_val_macro_auprc": 0.4042717839189245
+}

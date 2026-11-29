@@ -1,0 +1,14 @@
+{
+  "model": "gnn_siamese",
+  "strategy": "random",
+  "seed": 42,
+  "smoke": false,
+  "best_config": {
+    "hidden_dim": 128,
+    "num_layers": 4,
+    "dropout": 0.1,
+    "lr": 0.001,
+    "max_epochs": 60
+  },
+  "best_val_macro_auprc": 0.9599057965486519
+}

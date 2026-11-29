@@ -1,0 +1,14 @@
+{
+  "model": "gnn_siamese",
+  "strategy": "cold_pair_s1",
+  "seed": 42,
+  "smoke": false,
+  "best_config": {
+    "hidden_dim": 256,
+    "num_layers": 4,
+    "dropout": 0.2,
+    "lr": 0.0005,
+    "max_epochs": 60
+  },
+  "best_val_macro_auprc": 0.9566747991414994
+}
