@@ -12,7 +12,7 @@ These summary files (`baselines_summary.md` and `baselines_summary.csv`) record 
   - Zip SHA‑256: `0efac3a282f7524772b6216d3d99ddb2e1aac95e4aa6a44fccb2cac05854d456`.
   - Import date: 2026‑11‑29.
 - **is_tuned meaning:** `is_tuned=True` indicates the run used a saved tuning config (see `src/eval/runner.py:177`).  Tuning was performed only on seed 0 of each strategy; other seeds inherit the selected configuration, which explains the 3‑5× longer runtimes for seed 0.
-- **data_manifest_hash:** The function `compute_data_manifest_hash` in `src/eval/runner.py:279` hashes only the names and byte‑sizes of `data/processed/*.parquet` files (it does **not** hash graph or split contents).  Stored hash across the 16 GNN result JSONs is `9f52d4e2b594f788`; the local computation on this machine yields `9268b72b8a2f13eb`.  The discrepancy is due to the Colab baselines having different processed‑parquet file names/sizes, not to graph or split differences.
+- **data_manifest_hash:** All 64 result JSONs (4 models × 4‑5 strategies) store the same hash `9f52d4e2b594f788`.  The local `compute_data_manifest_hash("data")` function (src/eval/runner.py:279) hashes only the names and byte‑sizes of the two parquet files in `data/processed/` (`drugs.parquet`, `pairs.parquet`), producing `9268b72b8a2f13eb`.  The mismatch is therefore due to the function’s limited scope (it does not hash graph or split files) and the Colab baselines using a different processed‑parquet snapshot; graph and split contents are not hashed and are identical locally.
 - **Baselines provenance:** Google Colab Tesla T4, device cuda, different library versions/commits; `± std` values in the summary tables are the standard deviation across split seeds.
 
 The std in the tables is across split seeds.

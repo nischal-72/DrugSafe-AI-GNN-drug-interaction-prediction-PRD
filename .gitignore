@@ -38,3 +38,4 @@ htmlcov/
 .ruff_cache/
 
 pitch.txt
+?.npz?.pt?.zip?.logs?
