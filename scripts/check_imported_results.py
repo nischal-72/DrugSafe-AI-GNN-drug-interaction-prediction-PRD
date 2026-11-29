@@ -92,7 +92,7 @@ def check_b(gnn_jsons):
         is_tuned = d.get("is_tuned")
         device = d.get("device", "")
         commit = d.get("git_commit", "")
-        config = d.get("config", {})
+        d.get("config", {})
 
         # (i) seed 0 of every strategy has is_tuned true and other seeds false
         expected_tuned = seed == 0
@@ -178,12 +178,6 @@ def check_c(gnn_jsons, results_dir: Path):
 
     # Compute local manifest hash the same way verify_data.py does
     sys.path.insert(0, str(ROOT))
-    try:
-        from scripts.pack_data import compute_content_hash
-    except ImportError as e:
-        errors.append(f"Cannot import compute_content_hash: {e}")
-        print(f"  [FAIL] {errors[-1]}")
-        return False, errors
 
     # Find manifest.json
     manifest_path = ROOT / "dist" / "manifest.json"
@@ -196,7 +190,7 @@ def check_c(gnn_jsons, results_dir: Path):
         return False, errors
 
     with open(manifest_path) as f:
-        manifest = json.load(f)
+        json.load(f)
 
     # Compute an 8-char hex hash of the manifest content (same as pack_data stores)
     # pack_data stores it as a short hash of the manifest JSON bytes

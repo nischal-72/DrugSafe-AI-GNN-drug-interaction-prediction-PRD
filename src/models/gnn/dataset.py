@@ -159,24 +159,16 @@ class PairGraphDataset(Dataset):
 class PairBatchCollate:
     """Collate function building a single PyG Batch of UNIQUE structures for a pair batch."""
 
-    def __init__(self, graph_store: Dict[str, Data]):
+    def __init__(
+        self,
+        graph_store: Dict[str, Data],
+        fp_store: Optional[Dict[str, np.ndarray]] = None,
+    ):
         self.graph_store = graph_store
+        self.fp_store = fp_store
 
     def __call__(self, batch: List[Tuple[str, str, int, bool]]) -> Dict[str, Any]:
-        """Collate pair samples.
-
-        Args:
-            batch: List of tuples (s1_id, s2_id, label, is_symmetric).
-
-        Returns:
-            Dict containing:
-              - unique_batch: Batch containing one instance of each unique structure in batch.
-              - idx1: LongTensor [B] indexing drug 1's position in unique_batch.
-              - idx2: LongTensor [B] indexing drug 2's position in unique_batch.
-              - labels: LongTensor [B] class labels.
-              - is_symmetric: BoolTensor [B] symmetry flags.
-              - batch_size: int number of pairs.
-        """
+        """Collate pair samples."""
         # Collect unique structures in deterministic first-seen order
         unique_ids = list(dict.fromkeys(s for item in batch for s in (item[0], item[1])))
         id_to_idx = {sid: i for i, sid in enumerate(unique_ids)}
@@ -189,7 +181,7 @@ class PairBatchCollate:
         labels = torch.tensor([item[2] for item in batch], dtype=torch.long)
         is_symmetric = torch.tensor([item[3] for item in batch], dtype=torch.bool)
 
-        return {
+        out: Dict[str, Any] = {
             "unique_batch": unique_batch,
             "idx1": idx1,
             "idx2": idx2,
@@ -197,4 +189,12 @@ class PairBatchCollate:
             "is_symmetric": is_symmetric,
             "batch_size": len(batch),
         }
+
+        if self.fp_store is not None:
+            fp1 = np.vstack([self.fp_store[item[0]] for item in batch]).astype(np.float32)
+            fp2 = np.vstack([self.fp_store[item[1]] for item in batch]).astype(np.float32)
+            out["fp1"] = torch.from_numpy(fp1)
+            out["fp2"] = torch.from_numpy(fp2)
+
+        return out
 

@@ -130,5 +130,19 @@ This document records architectural, data, and testing decisions made during the
 - **Difference from Original 41/10 Estimate:** The early PRD estimate (41 node, 10 edge) assumed 1-dim scalar flags for booleans and omitted `other` fallback buckets on several categorical encodings. In `configs/featurisation.yaml`, all categorical features use explicit `allow_other: true` buckets and boolean flags (`is_aromatic`, `is_in_ring`, `is_conjugated`) are 2-dim one-hot vectors `[False, True]`, yielding `12+7+6+6+2+6+2+4 = 45` node dims and `5+2+2+4 = 13` edge dims.
 - **Rationale:** An earlier caching optimization check in Milestone A1 skipped re-featurising 164 molecular graphs that had 12-dim edge features generated under an older schema. While pairwise independent forward passes succeeded, batch collation via `torch_geometric.data.Batch.from_data_list` failed with tensor shape mismatch along dimension 1. Re-featurising all 1,684 graphs using canonical `smiles_to_data` ensures consistent tensor shapes (45 node features, 13 bond features) across the dataset, and `load_graph` / `load_graph_store` now validate these dimensions loudly on load (test `T-L6`).
 
+## Phase A - Milestone A3b (Co-Attention, Model Seeds, Ablations, Noise Study)
+
+### 19. Bidirectional Cross-Attention & 6 GB GPU Memory Safety
+- **Decision:** `CoAttnPairGNN` (`src/models/gnn/coattn.py`, registered as `gnn_coattn`) uses a shared graph encoder, `to_dense_batch` per-pair atom padding, separate multi-head cross-attention projections (`1->2` and `2->1`, default 4 heads), residual `LayerNorm(H + Dropout(context))`, masked mean+max pooling, and the same order-aware `[z1', z2', z1' - z2', z1' * z2']` fusion MLP as `gnn_siamese`.
+- **Memory Safety:** Default physical `--batch-size 128` with `--accum-steps 4` keeps effective batch size at `512` on 6 GB VRAM GPUs. `GNNTrainer` additionally catches `torch.cuda.OutOfMemoryError`, clears cache, and retries the batch once split into halves.
+
+### 20. Ablation Switches & `use_edge_features=False` Semantics
+- **Decision:** Both `SiamesePairGNN` and `CoAttnPairGNN` record `encoder` (`gine`/`gin`/`gat`), `use_edge_features`, `pair_mode` (`coattn`/`siamese`/`single_drug1`/`single_drug2`), and `use_fingerprint` in every run JSON. When `use_edge_features=False` with `encoder="gine"`, `edge_attr` is zeroed out before `GINEConv` (preserving layer architecture/parameter count while ignoring bond attributes), whereas `encoder="gin"` uses PyG `GINConv` without edge inputs.
+- **Tuning Regularisation:** Because `gnn_siamese` training curves overfit after ~5 epochs, the third `gnn_coattn` tuning candidate uses stronger regularisation (`dropout=0.3`, `weight_decay=5e-4`).
+
+### 21. Model Seeds, Partition-First Averaging & `data_manifest_hash_v2`
+- **Decision:** Model seed index `0` writes `seed_<k>.json` (preserving backward compatibility with all existing 64 runs where `model_seed = 42 + k`), and `m >= 1` writes `seed_<k>_ms<m>.json`. `aggregate_results.py` and `compare_models.py` average model seeds within each `(model, strategy, split_seed)` partition before computing cross-partition statistics.
+- **Manifest Hash v2:** Added `compute_data_manifest_hash_v2` hashing the sorted manifest file list and per-file SHA-256 content hashes across `processed/`, `splits/`, and `graphs/`, stored alongside `data_manifest_hash`.
+
 
 

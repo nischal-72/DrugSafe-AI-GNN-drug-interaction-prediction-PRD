@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import List, Tuple
@@ -12,6 +13,16 @@ import pandas as pd
 repo_root = Path(__file__).resolve().parent.parent
 if str(repo_root) not in sys.path:
     sys.path.insert(0, str(repo_root))
+
+_SEED_FILE_RE = re.compile(r"^seed_(\d+)(?:_ms(\d+))?\.json$")
+
+
+def parse_seed_filename(filename: str) -> Tuple[int, int]:
+    """Parse (split_seed, model_seed_index) from seed_<k>.json or seed_<k>_ms<m>.json."""
+    m = _SEED_FILE_RE.match(filename)
+    if not m:
+        raise ValueError(f"Unrecognized seed filename: {filename}")
+    return int(m.group(1)), int(m.group(2) or 0)
 
 
 def format_mean_std(values: List[float], decimals: int = 4) -> str:
@@ -28,7 +39,10 @@ def aggregate_runs(results_dir: Path) -> Tuple[pd.DataFrame, pd.DataFrame]:
     runs_dir = results_dir / "runs"
     records = []
 
-    for json_file in runs_dir.rglob("seed_*.json"):
+    for json_file in sorted(runs_dir.rglob("seed_*.json")):
+        if not _SEED_FILE_RE.match(json_file.name):
+            continue
+        file_seed, file_ms = parse_seed_filename(json_file.name)
         with open(json_file, "r", encoding="utf-8") as f:
             data = json.load(f)
 
@@ -37,9 +51,10 @@ def aggregate_runs(results_dir: Path) -> Tuple[pd.DataFrame, pd.DataFrame]:
         sym_m = m.get("symmetric_metrics", {})
 
         records.append({
-            "model": data.get("model"),
-            "strategy": data.get("strategy"),
-            "split_seed": data.get("split_seed"),
+            "model": data.get("model") or json_file.parent.parent.name,
+            "strategy": data.get("strategy") or json_file.parent.name,
+            "split_seed": int(data.get("split_seed", file_seed)),
+            "model_seed_index": int(data.get("model_seed_index") if data.get("model_seed_index") is not None else file_ms),
             "accuracy": m.get("accuracy", 0.0),
             "top3_accuracy": m.get("top3_accuracy", 0.0),
             "macro_f1": m.get("macro_f1", 0.0),
@@ -54,11 +69,28 @@ def aggregate_runs(results_dir: Path) -> Tuple[pd.DataFrame, pd.DataFrame]:
         print("No run result JSONs found in", runs_dir)
         return pd.DataFrame(), pd.DataFrame()
 
-    df = pd.DataFrame(records)
+    raw_df = pd.DataFrame(records)
+
+    # Average model seeds within each (model, strategy, split_seed) partition BEFORE
+    # averaging across partitions.
+    metric_cols = [
+        "accuracy",
+        "top3_accuracy",
+        "macro_f1",
+        "macro_auroc",
+        "macro_auprc",
+        "n_classes_scored",
+        "directional_macro_auprc",
+        "symmetric_macro_auprc",
+    ]
+    df = (
+        raw_df.groupby(["model", "strategy", "split_seed"], as_index=False)[metric_cols]
+        .mean()
+    )
 
     # Group by model and strategy
     summary_rows = []
-    preferred_order = ["majority", "morgan_xgb", "deepddi_style", "gnn_siamese"]
+    preferred_order = ["majority", "morgan_xgb", "deepddi_style", "gnn_siamese", "gnn_coattn"]
     found_models = df["model"].unique().tolist()
     models = [m for m in preferred_order if m in found_models] + [
         m for m in sorted(found_models) if m not in preferred_order

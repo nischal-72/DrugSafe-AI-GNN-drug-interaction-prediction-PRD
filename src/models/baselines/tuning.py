@@ -29,6 +29,32 @@ TUNING_CANDIDATES: Dict[str, List[Dict[str, Any]]] = {
         {"hidden_dim": 256, "num_layers": 4, "dropout": 0.2, "lr": 5e-4, "max_epochs": 60},
         {"hidden_dim": 128, "num_layers": 3, "dropout": 0.1, "lr": 1e-3, "max_epochs": 60},
     ],
+    "gnn_coattn": [
+        {
+            "hidden_dim": 128,
+            "num_layers": 4,
+            "dropout": 0.1,
+            "weight_decay": 1e-4,
+            "lr": 1e-3,
+            "max_epochs": 60,
+        },
+        {
+            "hidden_dim": 256,
+            "num_layers": 4,
+            "dropout": 0.2,
+            "weight_decay": 1e-4,
+            "lr": 5e-4,
+            "max_epochs": 60,
+        },
+        {
+            "hidden_dim": 128,
+            "num_layers": 3,
+            "dropout": 0.3,
+            "weight_decay": 5e-4,
+            "lr": 1e-3,
+            "max_epochs": 60,
+        },
+    ],
     "majority": [{}],
 }
 
@@ -47,6 +73,11 @@ SMOKE_TUNING_CANDIDATES: Dict[str, List[Dict[str, Any]]] = {
         {"hidden_dim": 64, "num_layers": 3, "dropout": 0.1, "lr": 1e-3, "max_epochs": 3},
         {"hidden_dim": 32, "num_layers": 2, "dropout": 0.0, "lr": 1e-3, "max_epochs": 3},
         {"hidden_dim": 64, "num_layers": 2, "dropout": 0.2, "lr": 1e-3, "max_epochs": 3},
+    ],
+    "gnn_coattn": [
+        {"hidden_dim": 64, "num_layers": 3, "dropout": 0.1, "weight_decay": 1e-4, "lr": 1e-3, "max_epochs": 3},
+        {"hidden_dim": 32, "num_layers": 2, "dropout": 0.2, "weight_decay": 1e-4, "lr": 1e-3, "max_epochs": 3},
+        {"hidden_dim": 64, "num_layers": 2, "dropout": 0.3, "weight_decay": 5e-4, "lr": 1e-3, "max_epochs": 3},
     ],
     "majority": [{}],
 }
@@ -73,6 +104,7 @@ def tune_baseline(
     data_dir: str = "data",
     structure_smiles: Optional[Dict[str, str]] = None,
     force_retune: bool = False,
+    extra_config: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], float]:
     """Tune baseline hyperparameters on validation set.
 
@@ -100,17 +132,21 @@ def tune_baseline(
         val_y = val_df["label"].values.astype(int)
 
         for cfg in candidates:
+            merged_cfg = dict(cfg)
+            if extra_config:
+                merged_cfg.update(extra_config)
+
             if model_name == "morgan_xgb":
                 model = MorganXGBBaseline(
                     device=device,
                     seed=seed,
-                    **cfg,
+                    **merged_cfg,
                 )
             elif model_name == "deepddi_style":
                 model = DeepDDIStyleBaseline(
                     device=device,
                     seed=seed,
-                    **cfg,
+                    **merged_cfg,
                 )
             elif model_name == "gnn_siamese":
                 from src.train.trainer import SiameseGNNBaseline
@@ -118,7 +154,15 @@ def tune_baseline(
                 model = SiameseGNNBaseline(
                     device=device,
                     seed=seed,
-                    **cfg,
+                    **merged_cfg,
+                )
+            elif model_name == "gnn_coattn":
+                from src.train.trainer import CoAttnGNNBaseline
+
+                model = CoAttnGNNBaseline(
+                    device=device,
+                    seed=seed,
+                    **merged_cfg,
                 )
             else:
                 raise ValueError(f"Unknown model for tuning: {model_name}")

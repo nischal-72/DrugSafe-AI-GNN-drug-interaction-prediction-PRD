@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Sequence
@@ -14,6 +15,7 @@ if str(repo_root) not in sys.path:
 
 STRATEGIES = ["random", "cold_pair_s1", "cold_drug_s2", "cold_drug_s3"]
 MODEL_ORDER = ["majority", "morgan_xgb", "deepddi_style", "gnn_siamese", "gnn_coattn"]
+_SEED_FILE_RE = re.compile(r"^seed_(\d+)(?:_ms(\d+))?\.json$")
 
 
 def fmt_mean_std(vals: Sequence[float], signed: bool = False) -> str:
@@ -26,18 +28,68 @@ def fmt_mean_std(vals: Sequence[float], signed: bool = False) -> str:
     return f"{prefix}{m:.4f} ± {s:.4f}"
 
 
+def _average_partition_runs(seed_runs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Average metrics and per_class_table across model seeds within a single split partition."""
+    if len(seed_runs) == 1:
+        return seed_runs[0]
+
+    avg_metrics: Dict[str, Any] = {}
+    metric_keys = set().union(*(r.get("metrics", {}).keys() for r in seed_runs))
+    for k in metric_keys:
+        vals = [
+            r["metrics"][k]
+            for r in seed_runs
+            if isinstance(r.get("metrics", {}).get(k), (int, float))
+        ]
+        if vals:
+            avg_metrics[k] = float(np.mean(vals))
+
+    by_cls: Dict[int, List[Dict[str, Any]]] = {}
+    for r in seed_runs:
+        for row in r.get("per_class_table", []):
+            by_cls.setdefault(int(row["class"]), []).append(row)
+
+    avg_table: List[Dict[str, Any]] = []
+    for cid in sorted(by_cls):
+        rows = by_cls[cid]
+        entry: Dict[str, Any] = {
+            "class": cid,
+            "is_symmetric": rows[0].get("is_symmetric", False),
+            "support": int(round(float(np.mean([r.get("support", 0) for r in rows])))),
+        }
+        for field in ("precision", "recall", "f1", "auroc", "auprc"):
+            vals = [r[field] for r in rows if r.get(field) is not None]
+            entry[field] = float(np.mean(vals)) if vals else None
+        avg_table.append(entry)
+
+    base = dict(seed_runs[0])
+    base["metrics"] = avg_metrics
+    base["per_class_table"] = avg_table
+    return base
+
+
 def load_runs(runs_dir: Path) -> Dict[str, Dict[str, Dict[int, Dict[str, Any]]]]:
-    """Load run JSONs into runs[model][strategy][seed]."""
-    runs: Dict[str, Dict[str, Dict[int, Dict[str, Any]]]] = {}
+    """Load run JSONs into runs[model][strategy][seed], averaging model seeds first."""
+    grouped: Dict[str, Dict[str, Dict[int, List[Dict[str, Any]]]]] = {}
     if not runs_dir.is_dir():
-        return runs
+        return {}
     for json_file in sorted(runs_dir.rglob("seed_*.json")):
+        if not _SEED_FILE_RE.match(json_file.name):
+            continue
         with open(json_file, "r", encoding="utf-8") as f:
             data = json.load(f)
         model = data["model"]
         strategy = data["strategy"]
         seed = int(data["split_seed"])
-        runs.setdefault(model, {}).setdefault(strategy, {})[seed] = data
+        grouped.setdefault(model, {}).setdefault(strategy, {}).setdefault(seed, []).append(data)
+
+    runs: Dict[str, Dict[str, Dict[int, Dict[str, Any]]]] = {}
+    for model, strats in grouped.items():
+        for strategy, seeds_map in strats.items():
+            for seed, seed_runs in seeds_map.items():
+                runs.setdefault(model, {}).setdefault(strategy, {})[seed] = (
+                    _average_partition_runs(seed_runs)
+                )
     return runs
 
 

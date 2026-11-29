@@ -11,7 +11,7 @@ if str(repo_root) not in sys.path:
 
 from rdkit import RDLogger
 
-from src.eval.runner import run_single_baseline
+from src.eval.runner import resolve_model_rng_seed, run_single_baseline
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -22,7 +22,7 @@ def main() -> None:
         "--model",
         type=str,
         required=True,
-        choices=["majority", "morgan_xgb", "deepddi_style", "gnn_siamese"],
+        choices=["majority", "morgan_xgb", "deepddi_style", "gnn_siamese", "gnn_coattn"],
         help="Baseline model architecture",
     )
     parser.add_argument(
@@ -39,10 +39,65 @@ def main() -> None:
         help="Split seed (0..2 for random/s1, 0..4 for s2/s3)",
     )
     parser.add_argument(
+        "--model-seeds",
+        nargs="+",
+        type=int,
+        default=[0],
+        help="Model seed indices (0 -> seed_<k>.json; m>=1 -> seed_<k>_ms<m>.json)",
+    )
+    parser.add_argument(
         "--model-seed",
         type=int,
-        default=42,
-        help="Random seed for model initialization and training",
+        default=None,
+        help="Optional explicit RNG seed override when running a single model seed",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=None,
+        help="Physical batch size for GNN training/eval",
+    )
+    parser.add_argument(
+        "--accum-steps",
+        type=int,
+        default=None,
+        help="Gradient accumulation steps for GNN training",
+    )
+    parser.add_argument(
+        "--encoder",
+        type=str,
+        default=None,
+        choices=["gine", "gin", "gat"],
+        help="GNN encoder architecture ablation switch",
+    )
+    parser.add_argument(
+        "--no-edge-features",
+        action="store_true",
+        help="Disable edge features in GNN encoder",
+    )
+    parser.add_argument(
+        "--pair-mode",
+        type=str,
+        default=None,
+        choices=["coattn", "siamese", "single_drug1", "single_drug2"],
+        help="Pair fusion mode ablation switch",
+    )
+    parser.add_argument(
+        "--use-fingerprint",
+        action="store_true",
+        help="Concatenate Morgan fingerprints (r=2, 2048 bits) into GNN head input",
+    )
+    parser.add_argument(
+        "--output-model-name",
+        type=str,
+        default=None,
+        help="Override output model directory name (for ablations)",
+    )
+    parser.add_argument(
+        "--tuning-model",
+        type=str,
+        default=None,
+        help="Model name whose tuning file to load (for ablations)",
     )
     parser.add_argument(
         "--tune",
@@ -92,31 +147,50 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    result = run_single_baseline(
-        model_name=args.model,
-        strategy=args.strategy,
-        split_seed=args.seed,
-        model_seed=args.model_seed,
-        tune=args.tune,
-        subsample=args.subsample,
-        smoke=args.smoke,
-        device=args.device,
-        ci=args.ci,
-        save_probs=args.save_probs,
-        results_dir=args.results_dir,
-        data_dir=args.data_dir,
-    )
+    use_edge_features = False if args.no_edge_features else None
 
-    print("\n" + "=" * 50)
-    print(f"Run Complete: {result.model} | {result.strategy} | seed {result.split_seed}")
-    print(f"Runtime: {result.runtime_seconds:.2f}s | Device: {result.device}")
-    print(f"Classes scored: {result.metrics.get('n_classes_scored')}")
-    print(f"Accuracy: {result.metrics.get('accuracy', 0.0):.4f}")
-    print(f"Top-3 Accuracy: {result.metrics.get('top3_accuracy', 0.0):.4f}")
-    print(f"Macro-F1: {result.metrics.get('macro_f1', 0.0):.4f}")
-    print(f"Macro-AUROC: {result.metrics.get('macro_auroc', 0.0):.4f}")
-    print(f"Macro-AUPRC: {result.metrics.get('macro_auprc', 0.0):.4f}")
-    print("=" * 50 + "\n")
+    for ms_idx in args.model_seeds:
+        rng_seed = (
+            args.model_seed
+            if (args.model_seed is not None and len(args.model_seeds) == 1)
+            else resolve_model_rng_seed(args.seed, ms_idx)
+        )
+        result = run_single_baseline(
+            model_name=args.model,
+            strategy=args.strategy,
+            split_seed=args.seed,
+            model_seed=rng_seed,
+            model_seed_index=ms_idx,
+            tune=args.tune,
+            subsample=args.subsample,
+            smoke=args.smoke,
+            device=args.device,
+            ci=args.ci,
+            save_probs=args.save_probs,
+            results_dir=args.results_dir,
+            data_dir=args.data_dir,
+            encoder=args.encoder,
+            use_edge_features=use_edge_features,
+            pair_mode=args.pair_mode,
+            use_fingerprint=True if args.use_fingerprint else None,
+            batch_size=args.batch_size,
+            accum_steps=args.accum_steps,
+            output_model_name=args.output_model_name,
+            tuning_model_name=args.tuning_model,
+        )
+
+        print("\n" + "=" * 50)
+        print(
+            f"Run Complete: {result.model} | {result.strategy} | seed {result.split_seed} (ms {ms_idx})"
+        )
+        print(f"Runtime: {result.runtime_seconds:.2f}s | Device: {result.device}")
+        print(f"Classes scored: {result.metrics.get('n_classes_scored')}")
+        print(f"Accuracy: {result.metrics.get('accuracy', 0.0):.4f}")
+        print(f"Top-3 Accuracy: {result.metrics.get('top3_accuracy', 0.0):.4f}")
+        print(f"Macro-F1: {result.metrics.get('macro_f1', 0.0):.4f}")
+        print(f"Macro-AUROC: {result.metrics.get('macro_auroc', 0.0):.4f}")
+        print(f"Macro-AUPRC: {result.metrics.get('macro_auprc', 0.0):.4f}")
+        print("=" * 50 + "\n")
 
 
 if __name__ == "__main__":

@@ -12,10 +12,15 @@ class RunResult(BaseModel):
     strategy: str = Field(..., description="Split strategy (random, cold_pair_s1, cold_drug_s2, cold_drug_s3)")
     split_seed: int = Field(..., description="Split seed index")
     model_seed: int = Field(..., description="Random seed used for model initialization and training")
+    model_seed_index: Optional[int] = Field(default=None, description="Model seed index (0, 1, 2, ...)")
     config: Dict[str, Any] = Field(default_factory=dict, description="Model and run configuration")
     is_tuned: bool = Field(default=False, description="Whether hyperparameters were selected via tuning")
     git_commit: str = Field(..., description="Git commit hash at time of run")
     data_manifest_hash: str = Field(..., description="SHA-256 hash representing dataset/manifest")
+    data_manifest_hash_v2: Optional[str] = Field(
+        default=None,
+        description="Content-level SHA-256 hash over manifest file list and every file's SHA-256",
+    )
     n_train: int = Field(..., description="Number of training samples")
     n_val: int = Field(..., description="Number of validation samples")
     n_test: int = Field(..., description="Number of test samples")

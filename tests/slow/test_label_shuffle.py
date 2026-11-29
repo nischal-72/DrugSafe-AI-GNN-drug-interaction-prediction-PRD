@@ -6,7 +6,7 @@ import pytest
 from src.data.splits import get_split
 from src.eval.metrics import compute_metrics
 from src.models.baselines.deepddi_style import DeepDDIStyleBaseline
-from src.train.trainer import SiameseGNNBaseline
+from src.train.trainer import CoAttnGNNBaseline, SiameseGNNBaseline
 
 
 @pytest.mark.slow
@@ -94,4 +94,41 @@ def test_t_e5g_label_shuffle_control_gnn_siamese():
     print(f"\n[GNN Siamese Label-Shuffle Control] macro-AUROC: {macro_auroc:.4f} (target: 0.50 ± 0.05)")
     assert 0.45 <= macro_auroc <= 0.55, (
         f"GNN label-shuffle macro-AUROC {macro_auroc:.4f} is outside [0.45, 0.55]; possible leakage!"
+    )
+
+
+@pytest.mark.slow
+def test_t_e5g_label_shuffle_control_gnn_coattn():
+    """T-E5g: Label-shuffle control for gnn_coattn on cold_drug_s3 seed 0 gives macro-AUROC in [0.45, 0.55]."""
+    train_df, val_df, test_df = get_split("cold_drug_s3", seed=0)
+
+    rng = np.random.default_rng(42)
+    train_sub = train_df.iloc[rng.permutation(len(train_df))[:500]].copy().reset_index(drop=True)
+    val_sub = val_df.iloc[rng.permutation(len(val_df))[:150]].copy().reset_index(drop=True)
+
+    train_sub["label"] = rng.permutation(train_sub["label"].values)
+    val_sub["label"] = rng.permutation(val_sub["label"].values)
+
+    model = CoAttnGNNBaseline(
+        hidden_dim=32,
+        num_layers=2,
+        num_heads=4,
+        dropout=0.1,
+        lr=2e-3,
+        batch_size=64,
+        max_epochs=3,
+        patience=2,
+        seed=42,
+    )
+    model.fit(train_sub, val_df=val_sub)
+
+    test_y = test_df["label"].values.astype(int)
+    test_probs = model.predict_proba(test_df)
+
+    metrics = compute_metrics(test_y, test_probs)
+    macro_auroc = metrics["macro_auroc"]
+
+    print(f"\n[GNN CoAttn Label-Shuffle Control] macro-AUROC: {macro_auroc:.4f} (target: 0.50 ± 0.05)")
+    assert 0.45 <= macro_auroc <= 0.55, (
+        f"GNN CoAttn label-shuffle macro-AUROC {macro_auroc:.4f} is outside [0.45, 0.55]; possible leakage!"
     )

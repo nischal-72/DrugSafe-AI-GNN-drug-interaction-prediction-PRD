@@ -54,6 +54,88 @@ def compute_data_manifest_hash(data_dir: Union[str, Path] = "data") -> str:
     return hasher.hexdigest()[:16]
 
 
+def compute_data_manifest_hash_v2(data_dir: Union[str, Path] = "data") -> str:
+    """Compute SHA-256 hash over manifest file list and per-file hashes (parquet, splits, graphs).
+
+    Uses ``manifest.json`` if present under ``data_dir`` or ``dist/``, otherwise hashes all
+    files in ``processed/``, ``splits/``, and ``graphs/`` directly by content SHA-256.
+    """
+    data_path = Path(data_dir)
+    manifest_candidates = [
+        data_path / "manifest.json",
+        data_path.parent / "dist" / "manifest.json",
+    ]
+    manifest_path = next((p for p in manifest_candidates if p.is_file()), None)
+
+    hasher = hashlib.sha256()
+    if manifest_path is not None:
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                manifest = json.load(f)
+            files_dict = manifest.get("files", {})
+            if files_dict:
+                for rel_path in sorted(files_dict.keys()):
+                    entry = files_dict[rel_path]
+                    file_hash = entry.get("hash", "") if isinstance(entry, dict) else str(entry)
+                    hasher.update(rel_path.encode("utf-8"))
+                    hasher.update(b"\x00")
+                    hasher.update(file_hash.encode("utf-8"))
+                    hasher.update(b"\n")
+                return hasher.hexdigest()[:16]
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    subdirs = [data_path / "processed", data_path / "splits", data_path / "graphs"]
+    all_files = []
+    for sd in subdirs:
+        if sd.is_dir():
+            for p in sd.rglob("*"):
+                if p.is_file():
+                    all_files.append(p)
+    if not all_files:
+        return "none"
+
+    for p in sorted(all_files, key=lambda x: x.relative_to(data_path).as_posix()):
+        rel = p.relative_to(data_path).as_posix()
+        file_sha = hashlib.sha256(p.read_bytes()).hexdigest()
+        hasher.update(rel.encode("utf-8"))
+        hasher.update(b"\x00")
+        hasher.update(file_sha.encode("utf-8"))
+        hasher.update(b"\n")
+    return hasher.hexdigest()[:16]
+
+
+def resolve_model_rng_seed(split_seed: int, model_seed_index: int = 0) -> int:
+    """Map (split_seed, model_seed_index) to a deterministic RNG seed."""
+    if model_seed_index == 0:
+        return 42 + split_seed
+    return 42 + split_seed + 1000 * model_seed_index
+
+
+def get_run_output_path(
+    results_dir: Union[str, Path],
+    model_name: str,
+    strategy: str,
+    split_seed: int,
+    model_seed_index: int = 0,
+) -> Path:
+    """Return canonical output JSON path for (model, strategy, split_seed, model_seed_index)."""
+    stem = f"seed_{split_seed}" if model_seed_index == 0 else f"seed_{split_seed}_ms{model_seed_index}"
+    return Path(results_dir) / "runs" / model_name / strategy / f"{stem}.json"
+
+
+def get_probs_output_path(
+    results_dir: Union[str, Path],
+    model_name: str,
+    strategy: str,
+    split_seed: int,
+    model_seed_index: int = 0,
+) -> Path:
+    """Return canonical test probabilities .npz path."""
+    stem = f"seed_{split_seed}" if model_seed_index == 0 else f"seed_{split_seed}_ms{model_seed_index}"
+    return Path(results_dir) / "probs" / model_name / strategy / f"{stem}.npz"
+
+
 def get_library_versions() -> Dict[str, str]:
     """Capture versions of core environment packages."""
     versions = {
@@ -95,6 +177,7 @@ def run_single_baseline(
     strategy: str,
     split_seed: int = 0,
     model_seed: int = 42,
+    model_seed_index: int = 0,
     tune: bool = False,
     subsample: Optional[float] = None,
     smoke: bool = False,
@@ -105,6 +188,14 @@ def run_single_baseline(
     data_dir: str = "data",
     pairs_df: Optional[pd.DataFrame] = None,
     structure_smiles: Optional[Dict[str, str]] = None,
+    encoder: Optional[str] = None,
+    use_edge_features: Optional[bool] = None,
+    pair_mode: Optional[str] = None,
+    use_fingerprint: Optional[bool] = None,
+    batch_size: Optional[int] = None,
+    accum_steps: Optional[int] = None,
+    output_model_name: Optional[str] = None,
+    tuning_model_name: Optional[str] = None,
 ) -> RunResult:
     """Execute a single baseline run and write schema-compliant JSON result.
 
@@ -148,13 +239,21 @@ def run_single_baseline(
     classes_in_train = sorted(list(set(train_df["label"].values.astype(int))))
 
     # 2. Hyperparameter selection / tuning (VAL only, test is strictly untouched)
+    # Tuning always runs on split seed 0 with model seed index 0 only.
     is_tuned = False
     chosen_config: Dict[str, Any] = {}
+    effective_tuning_model = tuning_model_name or model_name
 
-    if tune:
-        logger.info("Tuning model %s for strategy %s...", model_name, strategy)
+    tuning_extra: Dict[str, Any] = {}
+    if batch_size is not None:
+        tuning_extra["batch_size"] = batch_size
+    if accum_steps is not None:
+        tuning_extra["accum_steps"] = accum_steps
+
+    if tune and split_seed == 0 and model_seed_index == 0:
+        logger.info("Tuning model %s for strategy %s...", effective_tuning_model, strategy)
         best_cfg, _ = tune_baseline(
-            model_name=model_name,
+            model_name=effective_tuning_model,
             strategy=strategy,
             train_df=train_df,
             val_df=val_df,
@@ -164,28 +263,52 @@ def run_single_baseline(
             results_dir=results_dir,
             data_dir=data_dir,
             structure_smiles=structure_smiles,
+            extra_config=tuning_extra or None,
         )
         chosen_config.update(best_cfg)
         is_tuned = True
     else:
-        # Check if saved tuning exists for this model & strategy
-        tune_file = get_tuning_file_path(model_name, strategy, results_dir=results_dir)
+        tune_file = get_tuning_file_path(effective_tuning_model, strategy, results_dir=results_dir)
         if tune_file.is_file():
             with open(tune_file, "r", encoding="utf-8") as f:
                 saved = json.load(f)
             chosen_config.update(saved.get("best_config", {}))
             is_tuned = True
         else:
-            # Default baseline parameters
             if smoke:
-                smoke_cfgs = SMOKE_TUNING_CANDIDATES.get(model_name, [{}])
+                smoke_cfgs = SMOKE_TUNING_CANDIDATES.get(effective_tuning_model, [{}])
                 chosen_config.update(smoke_cfgs[0])
             else:
-                std_cfgs = TUNING_CANDIDATES.get(model_name, [{}])
+                std_cfgs = TUNING_CANDIDATES.get(effective_tuning_model, [{}])
                 chosen_config.update(std_cfgs[0])
 
     if smoke and "n_bits" not in chosen_config and model_name == "morgan_xgb":
         chosen_config["n_bits"] = 1024
+
+    if model_name in ("gnn_siamese", "gnn_coattn"):
+        # Record all ablation switches explicitly in config
+        chosen_config["encoder"] = encoder if encoder is not None else chosen_config.get("encoder", "gine")
+        chosen_config["use_edge_features"] = (
+            use_edge_features
+            if use_edge_features is not None
+            else chosen_config.get("use_edge_features", True)
+        )
+        default_pm = "coattn" if model_name == "gnn_coattn" else "siamese"
+        chosen_config["pair_mode"] = (
+            pair_mode if pair_mode is not None else chosen_config.get("pair_mode", default_pm)
+        )
+        chosen_config["use_fingerprint"] = (
+            use_fingerprint
+            if use_fingerprint is not None
+            else chosen_config.get("use_fingerprint", False)
+        )
+        if batch_size is not None:
+            chosen_config["batch_size"] = batch_size
+        if accum_steps is not None:
+            chosen_config["accum_steps"] = accum_steps
+
+    save_model_name = output_model_name or model_name
+    ckpt_suffix = f"_ms{model_seed_index}" if model_seed_index > 0 else ""
 
     # 3. Instantiate and fit model on TRAIN (using VAL for early stopping if applicable)
     if model_name == "majority":
@@ -215,10 +338,11 @@ def run_single_baseline(
             structure_smiles=structure_smiles,
             data_dir=data_dir,
         )
-    elif model_name == "gnn_siamese":
-        from src.train.trainer import SiameseGNNBaseline
+    elif model_name in ("gnn_siamese", "gnn_coattn"):
+        from src.train.trainer import CoAttnGNNBaseline, SiameseGNNBaseline
 
-        model = SiameseGNNBaseline(
+        cls = CoAttnGNNBaseline if model_name == "gnn_coattn" else SiameseGNNBaseline
+        model = cls(
             device=device,
             seed=model_seed,
             checkpoint_dir=Path(results_dir).parent / "checkpoints",
@@ -227,8 +351,9 @@ def run_single_baseline(
         model.fit(
             train_df,
             val_df=val_df,
+            structure_smiles=structure_smiles,
             data_dir=data_dir,
-            checkpoint_name=f"gnn_siamese_{strategy}_seed_{split_seed}.pt",
+            checkpoint_name=f"{save_model_name}_{strategy}_seed_{split_seed}{ckpt_suffix}.pt",
         )
     else:
         raise ValueError(f"Unknown baseline model: {model_name}")
@@ -258,9 +383,10 @@ def run_single_baseline(
     # 6. Save test probabilities if requested
     test_probs_path: Optional[str] = None
     if save_probs:
-        probs_dir = Path(results_dir) / "probs" / model_name / strategy
-        probs_dir.mkdir(parents=True, exist_ok=True)
-        probs_file = probs_dir / f"seed_{split_seed}.npz"
+        probs_file = get_probs_output_path(
+            results_dir, save_model_name, strategy, split_seed, model_seed_index
+        )
+        probs_file.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(probs_file, proba=test_proba.astype(np.float16))
         test_probs_path = str(probs_file.as_posix())
 
@@ -269,14 +395,16 @@ def run_single_baseline(
 
     # 7. Construct and write RunResult
     run_result = RunResult(
-        model=model_name,
+        model=save_model_name,
         strategy=strategy,
         split_seed=split_seed,
         model_seed=model_seed,
+        model_seed_index=model_seed_index,
         config=chosen_config,
         is_tuned=is_tuned,
         git_commit=get_git_commit(),
         data_manifest_hash=compute_data_manifest_hash(data_dir=data_dir),
+        data_manifest_hash_v2=compute_data_manifest_hash_v2(data_dir=data_dir),
         n_train=n_train,
         n_val=n_val,
         n_test=n_test,
@@ -292,7 +420,9 @@ def run_single_baseline(
         confidence_intervals=ci_data,
     )
 
-    out_file = Path(results_dir) / "runs" / model_name / strategy / f"seed_{split_seed}.json"
+    out_file = get_run_output_path(
+        results_dir, save_model_name, strategy, split_seed, model_seed_index
+    )
     out_file.parent.mkdir(parents=True, exist_ok=True)
     with open(out_file, "w", encoding="utf-8") as f:
         f.write(run_result.model_dump_json(indent=2))
