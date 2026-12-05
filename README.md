@@ -65,6 +65,14 @@ python scripts/pack_data.py
 python scripts/verify_data.py --manifest dist/manifest.json --data-dir data
 ```
 
+### Colab A3b
+
+Run the reduced Milestone A3b matrix (`gnn_coattn` on `cold_drug_s3`/`cold_drug_s2` and `gnn_siamese`/`gnn_coattn` model-seed noise study on `cold_drug_s3`) on a Google Colab T4 GPU using [notebooks/colab_a3b.ipynb](notebooks/colab_a3b.ipynb):
+
+- Set `STAGE` in Cell 1 (`"1"` for `gnn_coattn` `cold_drug_s3`, `"2"` for `gnn_coattn` `cold_drug_s2`, `"3"` for `cold_drug_s3` model seeds `1 2`), one stage per session (`BATCH_SIZE=256`, `ACCUM_STEPS=2`).
+- Cells 1–6 mount Google Drive at `/content/gdrive`, clone the repo with `GITHUB_TOKEN`, unpack `drugsafe_data.zip`, and restore finished runs from `MyDrive/DrugSafe/a3b_results`.
+- Cell 8 launches `scripts/run_matrix.py` in the background (guarded against duplicate runs); Cell 9 syncs new/changed files to Drive every 120 s; Cell 10 validates all JSONs and writes `MyDrive/DrugSafe/gnn_a3b_results.zip`.
+
 ### Running Tests
 
 Run fast unit and integration tests (CI default):
