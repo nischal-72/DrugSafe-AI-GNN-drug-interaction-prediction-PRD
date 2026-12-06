@@ -38,3 +38,6 @@ htmlcov/
 .ruff_cache/
 
 pitch.txt
+
+# Training logs
+/logs/

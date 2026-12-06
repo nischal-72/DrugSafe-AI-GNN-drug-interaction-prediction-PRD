@@ -1,0 +1,79 @@
+{
+  "selection_rule": "Test set cold_drug_s3 seed 0: 7568 pairs, 3646 correct (argmax == label). Correct cases: highest calibrated confidence first, skipping any pair that repeats a predicted class or a drug already chosen, until 3 are picked. Failure: the wrong prediction with the highest confidence among 3895 wrong pairs whose true class occurs in training.",
+  "sanity": {
+    "fixture_pair": [
+      "DB06261",
+      "DB00424"
+    ],
+    "class": 48,
+    "n_atoms": 36,
+    "spearman_per_seed": [
+      0.05278063851699279,
+      0.04145211122554068,
+      0.17070030895983523
+    ],
+    "spearman_mean": 0.08831101956745624
+  },
+  "cases": [
+    {
+      "case": 1,
+      "kind": "correct",
+      "drug1_id": "DB00741",
+      "drug2_id": "DB06710",
+      "true_class": 73,
+      "true_prob": 0.9979446089169878,
+      "pred_class": 73,
+      "pred_prob": 0.9979446089169878,
+      "saliency_randomisation_spearman": 0.012737009697496027,
+      "svgs": [
+        "case1_DB00741.svg",
+        "case1_DB06710.svg"
+      ]
+    },
+    {
+      "case": 2,
+      "kind": "correct",
+      "drug1_id": "DB13595",
+      "drug2_id": "DB01380",
+      "true_class": 2,
+      "true_prob": 0.9958189150037936,
+      "pred_class": 2,
+      "pred_prob": 0.9958189150037936,
+      "saliency_randomisation_spearman": 0.05524100994644224,
+      "svgs": [
+        "case2_DB13595.svg",
+        "case2_DB01380.svg"
+      ]
+    },
+    {
+      "case": 3,
+      "kind": "correct",
+      "drug1_id": "DB00180",
+      "drug2_id": "DB00774",
+      "true_class": 82,
+      "true_prob": 0.9907484988697575,
+      "pred_class": 82,
+      "pred_prob": 0.9907484988697575,
+      "saliency_randomisation_spearman": 0.03147159108053468,
+      "svgs": [
+        "case3_DB00180.svg",
+        "case3_DB00774.svg"
+      ]
+    },
+    {
+      "case": 4,
+      "kind": "failure",
+      "drug1_id": "DB01224",
+      "drug2_id": "DB00968",
+      "true_class": 48,
+      "true_prob": 0.007666902207377019,
+      "pred_class": 31,
+      "pred_prob": 0.9695307318338078,
+      "saliency_randomisation_spearman": 0.10700488964529814,
+      "svgs": [
+        "case4_DB01224.svg",
+        "case4_DB00968.svg"
+      ]
+    }
+  ]
+}
