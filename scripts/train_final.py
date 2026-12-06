@@ -9,6 +9,7 @@ demo: same config on all pairs for best_epoch(eval) epochs, no early stopping, r
 import argparse
 import json
 import logging
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -31,6 +32,17 @@ from src.train.freeze import WRAPPERS, load_label_map, predict_logits, save_froz
 RDLogger.DisableLog("rdApp.*")
 logger = logging.getLogger("train_final")
 STRATEGY, SPLIT_SEED, MODEL_SEED_INDEX = "cold_drug_s3", 0, 0
+
+
+def git_provenance(cwd: Path = repo_root) -> dict:
+    """Full HEAD hash and whether tracked or untracked (non-ignored) files differ from it."""
+    def git(*a: str) -> str:
+        return subprocess.check_output(["git", *a], cwd=cwd, text=True, stderr=subprocess.DEVNULL).strip()
+
+    try:
+        return {"git_commit": git("rev-parse", "HEAD"), "working_tree_dirty": bool(git("status", "--porcelain"))}
+    except (OSError, subprocess.CalledProcessError):
+        return {"git_commit": "unknown", "working_tree_dirty": None}
 
 
 def resolve_config(model: str, results_dir: Path) -> tuple[dict, str]:
@@ -164,7 +176,7 @@ def main() -> None:
         }
         test_drugs = pd.DataFrame(columns=["drug_id", "structure_id"])  # no held-out drugs
 
-    extra = {"mode": args.mode, "runtime_seconds": round(time.time() - t0, 1), **common}
+    extra = {"mode": args.mode, "runtime_seconds": round(time.time() - t0, 1), **common, **git_provenance()}
     save_frozen(out_dir, wrapper.model, args.model, wrapper.config, label_map, tc, temperature, extra)
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2, default=float), encoding="utf-8")
     (out_dir / "training_curve.json").write_text(json.dumps(curve, indent=2), encoding="utf-8")

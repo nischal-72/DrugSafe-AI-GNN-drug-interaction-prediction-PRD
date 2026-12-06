@@ -1,6 +1,8 @@
 """Print the top-3 calibrated predictions for both orders of a SMILES pair.
 
-Usage: python scripts/predict_demo.py "SMILES_A" "SMILES_B" [--checkpoint checkpoints/gnn_siamese_demo]
+Usage: python scripts/predict_demo.py "SMILES_A" "SMILES_B" [--checkpoint {eval,demo}]
+
+demo (default) was trained on all pairs; use eval for anything that is evaluated.
 """
 
 import argparse
@@ -22,12 +24,14 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("smiles_a")
     ap.add_argument("smiles_b")
-    ap.add_argument("--checkpoint", default="checkpoints/gnn_siamese_demo")
+    ap.add_argument("--checkpoint", choices=["eval", "demo"], default="demo")
     ap.add_argument("--name-a", default="Drug A")
     ap.add_argument("--name-b", default="Drug B")
     args = ap.parse_args()
 
-    pred = GNNPredictor(args.checkpoint).predict_pair(args.smiles_a, args.smiles_b, top_k=3)
+    ckpt = repo_root / "checkpoints" / f"gnn_siamese_{args.checkpoint}"
+    pred = GNNPredictor(ckpt).predict_pair(args.smiles_a, args.smiles_b, top_k=3)
+    print(f"checkpoint={args.checkpoint} ({ckpt.relative_to(repo_root).as_posix()})")
     print(f"model={pred.model_name} version={pred.model_version} confidence={pred.confidence:.3f}")
     for title, rows, d1, d2 in (
         (f"{args.name_a} as Drug1", pred.a_as_drug1, args.name_a, args.name_b),

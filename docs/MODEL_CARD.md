@@ -25,6 +25,14 @@
 
 Both are git-ignored; they are rebuilt with `scripts/train_final.py --model gnn_siamese --mode eval` then `--mode demo` (CPU: 762 s for eval; 2,775 s for demo, partly on battery power, see `config.json` `runtime_seconds`).
 
+## Demo vs eval checkpoint
+
+- **The demo model is never out-of-sample on the benchmark.** It was trained on all 190,017 pairs, so for any pair that has a record in the benchmark its output reflects a training label, not a prediction. Only pairs absent from the benchmark (or drugs outside it) get a genuine prediction from it, and its accuracy on those is unmeasured.
+- **Borrowed temperature.** Its temperature (1.5683) was fitted on the validation set of the cold-drug (S3 seed 0) eval model, not on the demo model; its calibration is not measured.
+- **Different learning-rate schedule.** It was trained for a fixed 10 epochs at a constant learning rate (1e-3): `ReduceLROnPlateau` needs a validation score and the demo run has none. The eval run used the scheduler (LR halved at epochs 7 and 14).
+- **Rule: all evaluation uses the eval checkpoint** (`checkpoints/gnn_siamese_eval/`), including any masked-index or benchmark-lookup test. The demo checkpoint is for the demo app and Phase B examples only.
+- **Example outputs are benchmark label texts.** Outputs such as those of `scripts/predict_demo.py` are DrugBank description templates with drug names filled in, not clinical statements Example: ibuprofen (DB01050) / apixaban (DB06605) is itself a benchmark pair (apixaban as Drug1, class 5, "#Drug1 may increase the anticoagulant activities of #Drug2") and sits in the S3 seed 0 *training* split, so both checkpoints rank class 5 first with apixaban as Drug1 (demo 0.850, eval 0.757) by reproducing a training label. The text reads oddly for this pair because it is the benchmark's template, not a clinical statement. Neither checkpoint's output on this pair is a test of the model.
+
 ## Test metrics
 
 Eval checkpoint, S3 seed 0 test set, 60 classes scored (from `checkpoints/gnn_siamese_eval/metrics.json`, uncalibrated probabilities):

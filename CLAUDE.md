@@ -36,6 +36,7 @@ DrugSafe AI is a two-layer drug–drug interaction (DDI) system:
 - `gnn_siamese`: random `0.9551 ± 0.0020`, S1 `0.9627 ± 0.0096`, S2 `0.6497 ± 0.0364`, S3 `0.3878 ± 0.0509`
 - `gnn_coattn`: S2 `0.6488 ± 0.0379`, S3 `0.4009 ± 0.0477` (`+0.0130` over siamese on S3, 5/5; `93–97%` of S3 variance is from the drug partition).
 - **Key Decisions:** `gnn_siamese` is the demo predictor (co-attention is ~7× slower on CPU for a small S3-only gain); `data_manifest_hash = 9f52d4e2b594f788`; model seed `0` uses `seed_<k>.json`, `m>=1` uses `seed_<k>_ms<m>.json`.
+- **Checkpoint rule (A4-lite):** all evaluation (including masked-index tests) uses `checkpoints/gnn_siamese_eval/` (S3 seed 0 train set). `checkpoints/gnn_siamese_demo/` was trained on all 190,017 pairs (never out-of-sample on benchmark pairs), reuses the eval temperature and used a constant LR; it is for the demo/Phase B only. Predictor outputs are benchmark label texts, not clinical statements.
 
 ## Code Layout & Main Commands
 - `src/data/` (ingestion, featurisation, pair_table, splits), `src/eval/` (metrics, runner, schema), `src/models/baselines/`, `src/models/gnn/` (dataset, encoder, siamese, coattn), `src/train/` (trainer), `scripts/`, `docs/`.

@@ -277,3 +277,18 @@ def test_t_l5_only_symmetric_classes_doubled_by_swap_augmentation():
     s5_s4 = aug_df[(aug_df["structure1_id"] == "S5") & (aug_df["structure2_id"] == "S4")]
     assert len(s5_s4) == 1
     assert s5_s4.iloc[0]["label"] == 30
+
+
+@pytest.mark.unit
+def test_training_curve_records_early_stopping_epoch(tmp_path, fixture_graphs_and_pairs, monkeypatch):
+    """The epoch that triggers early stopping is appended to training_curve (was dropped before A4-lite)."""
+    proc_pairs, graph_store, _ = fixture_graphs_and_pairs
+    torch.manual_seed(0)
+    model = SiamesePairGNN(encoder=GINEEncoder(node_dim=45, edge_dim=13, hidden_dim=16, num_layers=1))
+    trainer = GNNTrainer(model, {"batch_size": 16, "max_epochs": 10, "patience": 2},
+                         checkpoint_dir=tmp_path)
+    scores = iter([0.5, 0.4, 0.3, 0.2])  # best at epoch 1, then 2 non-improving epochs -> stop at 3
+    monkeypatch.setattr(trainer, "train_epoch", lambda *a: 1.0)
+    monkeypatch.setattr(trainer, "evaluate", lambda *a: (1.0, next(scores), {}))
+    trainer.fit(proc_pairs.head(20), proc_pairs.iloc[20:30], graph_store=graph_store)
+    assert [r["epoch"] for r in trainer.training_curve] == [1, 2, 3]

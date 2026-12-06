@@ -384,6 +384,7 @@ class GNNTrainer:
         self.training_curve = []
 
         for epoch in range(1, self.max_epochs + 1):
+            stop = False
             train_loss = self.train_epoch(train_loader, loss_fn)
 
             val_loss = 0.0
@@ -412,9 +413,7 @@ class GNNTrainer:
                     )
                 else:
                     patience_counter += 1
-                    if patience_counter >= self.patience:
-                        logger.info("Early stopping triggered at epoch %d", epoch)
-                        break
+                    stop = patience_counter >= self.patience
             else:
                 best_state = copy.deepcopy(self.model.state_dict())
 
@@ -436,6 +435,9 @@ class GNNTrainer:
                 val_macro_auprc,
                 current_lr,
             )
+            if stop:  # after the curve append, so the stopping epoch is recorded
+                logger.info("Early stopping triggered at epoch %d", epoch)
+                break
 
         if best_state is not None:
             self.model.load_state_dict(best_state)
