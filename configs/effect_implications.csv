@@ -1,0 +1,5 @@
+recorded_category,claim_category,order,rationale
+anticoagulant_activity_increased,bleeding_risk,either,"Raised anticoagulant effect raises the bleeding risk of the combination; bleeding_risk is a symmetric (pair-level) category, so either drug order supports it."
+antiplatelet_activity_increased,bleeding_risk,either,"Raised antiplatelet effect impairs haemostasis and raises the bleeding risk of the combination; bleeding_risk is symmetric, so either order."
+metabolism_decreased,serum_concentration_increased,same,"Less clearance of the victim (e.g. CYP inhibition) raises the victim's (parent drug) serum concentration; same precipitant -> victim."
+metabolism_increased,serum_concentration_decreased,same,"More clearance of the victim (e.g. CYP induction) lowers the victim's (parent drug) serum concentration; same precipitant -> victim."

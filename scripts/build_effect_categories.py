@@ -31,6 +31,18 @@ CATEGORIES = {
     "other_effect": [1, 38, 45, 57],
 }
 
+# Opposite directions of the same quantity (both ways). A recorded effect in one direction
+# contradicts a claim of the opposite one for the same precipitant -> victim.
+OPPOSITES = {
+    "metabolism_increased": "metabolism_decreased",
+    "serum_concentration_increased": "serum_concentration_decreased",
+}
+# Not opposites: therapeutic_efficacy_* and hypo/hypertension lump different activities (e.g. "increase
+# analgesic" vs "decrease sedative"). Labels below are excluded because they describe another quantity:
+# 10/76 active metabolites (a prodrug's parent can rise while its metabolite falls), 42 protein binding
+# (free fraction, not total serum level).
+NO_OPPOSITE_LABELS = {10, 42, 76}
+
 
 def main(label_map: str = "data/processed/label_map.csv", out: str = "configs/effect_categories.csv") -> None:
     lm = pd.read_csv(label_map)
@@ -40,7 +52,12 @@ def main(label_map: str = "data/processed/label_map.csv", out: str = "configs/ef
     assert sorted(flat) == list(range(86)), "every label must map to exactly one category"
     lm["effect_category"] = lm["label"].map(cat_of)
     lm["direction"] = lm["is_symmetric"].map({True: "symmetric", False: "precipitant->victim"})
-    table = lm[["label", "effect_category", "direction", "template_text"]].sort_values(["effect_category", "label"])
+    opp = {**OPPOSITES, **{b: a for a, b in OPPOSITES.items()}}
+    assert set(opp) <= set(CATEGORIES)
+    lm["opposite_category"] = lm["effect_category"].map(opp)
+    lm.loc[lm["label"].isin(NO_OPPOSITE_LABELS), "opposite_category"] = None
+    table = lm[["label", "effect_category", "direction", "opposite_category", "template_text"]].sort_values(
+        ["effect_category", "label"])
     table.to_csv(out, index=False)
     pd.set_option("display.width", 250)
     pd.set_option("display.max_colwidth", 140)

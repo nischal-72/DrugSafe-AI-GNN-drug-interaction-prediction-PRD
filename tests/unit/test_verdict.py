@@ -59,7 +59,7 @@ def run(c, g, tau=TAU):
 
 # Decision-table rows (PRD 8.4) as (claim, expected verdict, reason, required tags) per GNN level.
 # Records: AP->IB 5 anticoagulant (directional); IB->WA 52 antiplatelet (directional); WA->AS 65 bleeding (symmetric); FL->WA 46 metabolism_decreased
-# and 72 serum_concentration_increased (multilabel); SI has no records.
+# and 72 serum_concentration_increased (multilabel); AS->FL 3 metabolism_increased; SI has no records.
 ROWS = {
     # Row 1: record confirms
     "effect_forward_match": (claim(AP, IB, cat="anticoagulant_activity_increased"), "SUPPORTED", "record_confirms", []),
@@ -68,6 +68,15 @@ ROWS = {
     "multilabel_record_match": (claim(FL, WA, cat="serum_concentration_increased"), "SUPPORTED",
                                 "record_confirms", []),
     "interaction_present_record": (claim(IB, AP, "interaction_present"), "SUPPORTED", "record_confirms", []),
+    # Row 1b: a recorded category implies the claimed one (configs/effect_implications.csv)
+    "implied_bleeding_from_anticoagulant": (claim(IB, AP, cat="bleeding_risk"), "SUPPORTED", "record_confirms",
+                                            ["implied_by_record"]),
+    "implied_bleeding_from_antiplatelet": (claim(WA, IB, cat="bleeding_risk"), "SUPPORTED", "record_confirms",
+                                           ["implied_by_record"]),
+    "implied_serum_from_metabolism": (claim(AS, FL, cat="serum_concentration_decreased"), "SUPPORTED",
+                                      "record_confirms", ["implied_by_record"]),
+    "negated_implied_effect": (claim(IB, AP, cat="bleeding_risk", pol="negated"), "CONTRADICTED",
+                               "record_contradicts", ["implied_effect_denied"]),
     # Row 2: record contradicts
     "absent_but_recorded": (claim(IB, AP, "interaction_absent"), "CONTRADICTED", "record_contradicts",
                             ["interaction_recorded"]),
@@ -75,11 +84,17 @@ ROWS = {
                                      "record_contradicts", ["interaction_recorded"]),
     "direction_reversed": (claim(IB, AP, cat="anticoagulant_activity_increased"), "CONTRADICTED", "record_contradicts",
                            ["direction_reversed"]),
-    "different_effect": (claim(AP, IB, cat="qtc_prolongation"), "CONTRADICTED", "record_contradicts",
-                         ["different_effect"]),
+    "opposite_metabolism": (claim(AS, FL, cat="metabolism_decreased"), "CONTRADICTED", "record_contradicts",
+                            ["opposite_effect_recorded"]),
+    "opposite_serum_concentration": (claim(FL, WA, cat="serum_concentration_decreased"), "CONTRADICTED",
+                                     "record_contradicts", ["opposite_effect_recorded"]),
     "negated_effect_recorded": (claim(AP, IB, cat="anticoagulant_activity_increased", pol="negated"), "CONTRADICTED",
                                 "record_contradicts", ["recorded_effect_denied"]),
-    # Rows 3/4: no matching record
+    # Rows 3/4: no matching record (a record of another effect does not make the claim false)
+    "different_effect": (claim(AP, IB, cat="qtc_prolongation"), "UNVERIFIABLE", "no_matching_record",
+                         ["different_effect_recorded"]),
+    "implication_needs_same_order": (claim(FL, AS, cat="serum_concentration_decreased"), "UNVERIFIABLE",
+                                     "no_matching_record", ["different_effect_recorded"]),
     "effect_no_record": (claim(SI, IB, cat="bleeding_risk"), "UNVERIFIABLE", None, []),
     "present_no_record": (claim(SI, IB, "interaction_present"), "UNVERIFIABLE", None, []),
     "absent_no_record": (claim(SI, IB, "interaction_absent"), "UNVERIFIABLE", None, ["absence_not_provable"]),
@@ -138,10 +153,26 @@ def test_reversed_claim_on_directional_category_is_contradicted(p, v, cat, label
     assert run(claim(v, p, cat=cat), gnn(LOW, cat=cat)).verdict == "SUPPORTED"  # stored direction
 
 
-def test_bleeding_claim_against_directional_anticoagulant_record_is_different_effect():
-    # Strict categories: a symmetric "bleeding risk" claim is not confirmed by a directional label-5 record.
-    r = run(claim(AP, IB, cat="bleeding_risk"), gnn(LOW))
-    assert r.verdict == "CONTRADICTED" and "different_effect" in r.tags
+def test_ibuprofen_apixaban_bleeding_claim_is_implied_by_anticoagulant_record():
+    # "Ibuprofen and apixaban together increase bleeding risk": stored apixaban -> ibuprofen, label 5.
+    for c in (claim(IB, AP, cat="bleeding_risk"), claim(AP, IB, cat="bleeding_risk")):
+        r = run(c, gnn(LOW))
+        assert (r.verdict, r.tags) == ("SUPPORTED", ["implied_by_record"])
+        assert [(e.source, e.label) for e in r.evidence] == [("record", 5)]
+
+
+def test_different_effect_lists_every_recorded_effect():
+    # FL/WA has 46 (pairs) and 72 (multilabel); a claim of a third effect cites both and stays UNVERIFIABLE.
+    for level in (LOW, HIGH, None):
+        r = run(claim(WA, FL, cat="qtc_prolongation"), None if level is None else gnn(level, cat="qtc_prolongation"))
+        assert (r.verdict, r.reason_code) == ("UNVERIFIABLE", "no_matching_record")
+        assert "different_effect_recorded" in r.tags
+        assert sorted(e.label for e in r.evidence if e.source == "record") == [46, 72]
+        assert all(e.text for e in r.evidence if e.source == "record")
+
+
+def test_opposite_pairs_only_contradict_in_stored_direction():
+    assert run(claim(FL, AS, cat="metabolism_decreased"), gnn(LOW)).verdict == "UNVERIFIABLE"
 
 
 def test_conflict_note_when_gnn_agrees_with_contradicted_claim():
@@ -182,6 +213,9 @@ def test_t_b5_hallucination_injection():
         (claim(SI, AP, cat="bleeding_risk", cid="fake-effect-2"), "UNVERIFIABLE", "low_model_confidence"),
         (claim(SI, WA, "interaction_present", cid="fake-interaction"), "UNVERIFIABLE", "low_model_confidence"),
         (claim(IB, AP, cat="anticoagulant_activity_increased", cid="flipped-direction"), "CONTRADICTED", None),
+        (claim(AS, FL, cat="metabolism_decreased", cid="flipped-polarity"), "CONTRADICTED", None),
+        (claim(AP, IB, cat="qtc_prolongation", cid="fake-effect-on-recorded-pair"), "UNVERIFIABLE",
+         "no_matching_record"),
         (claim(AP, IB, cat="hepatotoxicity_typo", cid="bad-category"), "UNVERIFIABLE", "ambiguous_claim"),
         (claim(None, WA, cat="bleeding_risk", status="unrecognised", cid="unknown-drug"), "UNVERIFIABLE",
          "unrecognised_drug"),

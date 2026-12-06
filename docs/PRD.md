@@ -191,20 +191,21 @@ Turn a free-text medication answer into atomic claims and label each one with a 
 | FR-B5 | **DrugBank evidence.** (i) Exact lookup of the pair in the DDI table, returning the interaction type and description text; (ii) BM25 retrieval over DrugBank interaction descriptions and drug monograph fields (pharmacodynamics, toxicity, metabolism) for claims the pair lookup does not cover. Top-k passages are returned with source IDs. |
 | FR-B6 | **Claim–evidence matching.** A curated mapping table (built in week 11) links claim `effect_category` values to the 86 DrugBank interaction types and their direction (for example, “increases bleeding risk” → anticoagulant / bleeding-related types). Matching compares pair, type and direction (distinguishing precipitant from affected drug for the 79 directional classes). |
 | FR-B7 | **Verdict engine.** Applies the decision table in 8.4. Pure function of claim, GNN evidence and DrugBank evidence. |
-| FR-B8 | **Abstention.** UNVERIFIABLE verdicts carry a reason code: `no_evidence`, `low_model_confidence`, `out_of_scope`, `unrecognised_drug`, `ambiguous_claim`. |
+| FR-B8 | **Abstention.** UNVERIFIABLE verdicts carry a reason code: `no_evidence`, `low_model_confidence`, `no_matching_record`, `out_of_scope`, `unrecognised_drug`, `ambiguous_claim`. |
 | FR-B9 | **Safety summary.** If any pair has a DrugBank-confirmed or model-predicted interaction, show a caution banner recommending a pharmacist or doctor. If none is found, say “no interaction found in the available sources; this is not proof of safety”. |
 
 ### 8.4 Verdict decision table
 
 | DrugBank evidence | GNN evidence | Verdict | Display |
 | --- | --- | --- | --- |
-| Confirms the claim | any | SUPPORTED | ✓ with DrugBank citation |
-| Contradicts the claim (e.g. claim says no interaction, record lists one; or type/direction differs) | any | CONTRADICTED | ✗ with citation; conflict note if the GNN agrees with the claim |
+| Confirms the claim, or records a category that implies it (`configs/effect_implications.csv`, same direction unless the claimed category is symmetric) | any | SUPPORTED (tag `implied_by_record` for an implication) | ✓ with DrugBank citation |
+| Contradicts the claim: claim says no interaction and a record exists; reversed direction on a directional category; or the opposite direction of the same quantity (`opposite_category` in `configs/effect_categories.csv`) | any | CONTRADICTED | ✗ with citation; conflict note if the GNN agrees with the claim |
+| Records exist for the pair, but only of other effects (none matches, implies or opposes the claim) | any | UNVERIFIABLE (`no_matching_record`, tag `different_effect_recorded`) | ⚠ with the recorded effects shown |
 | No matching record | Predicts the claimed interaction with confidence ≥ τ\_high | UNVERIFIABLE, tag `model_predicted_unconfirmed` | ⚠ “Predicted by model, not confirmed in DrugBank” |
 | No matching record | Does not predict it, or confidence < τ\_high | UNVERIFIABLE (`no_evidence` or `low_model_confidence`) | ⚠ |
 | Claim is advice / dosing / other | any | UNVERIFIABLE (`out_of_scope`) | ⚠ |
 
-A claim asserting “no interaction” can only be SUPPORTED by explicit evidence, never by the lack of a record.
+A claim asserting “no interaction” can only be SUPPORTED by explicit evidence, never by the lack of a record. A record of one effect never shows that a different effect is false (Rev 1.2, DECISIONS #34).
 
 ### 8.5 Documented design decisions
 

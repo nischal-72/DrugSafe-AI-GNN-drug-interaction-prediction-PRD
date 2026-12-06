@@ -40,8 +40,10 @@ SMILES = {
 #   ibuprofen -> warfarin  52 antiplatelet_activity_increased (directional)
 #   warfarin -> aspirin    65 bleeding_risk (symmetric)
 #   fluconazole -> warfarin 46 metabolism_decreased (directional)
+#   aspirin -> fluconazole  3 metabolism_increased (fixture only, for implication/opposite tests)
 #   simvastatin: no records
-PAIRS = pd.DataFrame({"drug1_id": [AP, IB, WA, FL], "drug2_id": [IB, WA, AS, WA], "label": [5, 52, 65, 46]})
+PAIRS = pd.DataFrame({"drug1_id": [AP, IB, WA, FL, AS], "drug2_id": [IB, WA, AS, WA, FL],
+                      "label": [5, 52, 65, 46, 3]})
 MULTILABEL = pd.DataFrame({"drug1_id": [FL], "drug2_id": [WA], "label": [72]})
 
 

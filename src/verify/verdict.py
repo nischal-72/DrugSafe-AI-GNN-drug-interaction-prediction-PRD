@@ -11,7 +11,14 @@ from typing import Iterable, List, Literal, Optional, Sequence
 from pydantic import BaseModel
 
 from src.verify.claims import OUT_OF_SCOPE_TYPES, Claim
-from src.verify.evidence import GNNEvidence, GNNEvidenceSource, Record, RecordStore
+from src.verify.evidence import (
+    GNNEvidence,
+    GNNEvidenceSource,
+    Implication,
+    Record,
+    RecordStore,
+    load_implications,
+)
 
 Verdict = Literal["SUPPORTED", "CONTRADICTED", "UNVERIFIABLE"]
 DEFAULT_TAU_HIGH = 0.5  # justified from the eval reliability table, DECISIONS #30
@@ -73,10 +80,26 @@ def _no_record(claim_id: str, gnn: Optional[GNNEvidence], score_fwd: float, scor
                          evidence=_gnn_items(gnn, category))
 
 
+_DEFAULT_IMPLICATIONS: Optional[List[Implication]] = None
+
+
+def _default_implications() -> List[Implication]:
+    global _DEFAULT_IMPLICATIONS
+    if _DEFAULT_IMPLICATIONS is None:
+        _DEFAULT_IMPLICATIONS = load_implications()
+    return _DEFAULT_IMPLICATIONS
+
+
 def decide(claim: Claim, forward: Sequence[Record], reverse: Sequence[Record], gnn: Optional[GNNEvidence],
-           tau_high: float = DEFAULT_TAU_HIGH, categories: Optional[Sequence[str]] = None) -> VerdictResult:
-    """forward = records with the claim's precipitant as #Drug1; reverse = victim as #Drug1."""
+           tau_high: float = DEFAULT_TAU_HIGH, categories: Optional[Sequence[str]] = None,
+           implications: Optional[Sequence[Implication]] = None) -> VerdictResult:
+    """forward = records with the claim's precipitant as #Drug1; reverse = victim as #Drug1.
+
+    A record of one effect never contradicts a claim of another effect; only an absence claim, a reversed
+    directional record, or the opposite direction of the same quantity (opposite_category) contradicts.
+    """
     cid = claim.id
+    implications = _default_implications() if implications is None else implications
 
     def unverifiable(reason: str, tags: Sequence[str] = (), evidence: Sequence[EvidenceItem] = ()) -> VerdictResult:
         return VerdictResult(claim_id=cid, verdict="UNVERIFIABLE", reason_code=reason, tags=list(tags),
@@ -117,11 +140,18 @@ def decide(claim: Claim, forward: Sequence[Record], reverse: Sequence[Record], g
     reversed_dir = [r for r in reverse if r.effect_category == cat and not r.symmetric]
     pf = gnn.forward.category_probs.get(cat, 0.0) if gnn else 0.0
     pr = gnn.reverse.category_probs.get(cat, 0.0) if gnn else 0.0
+    implied = []
+    for rule in implications:
+        if rule.claim_category == cat:
+            pool = records if rule.order == "either" else forward
+            implied += [r for r in pool if r.effect_category == rule.recorded_category]
+    opposite = [r for r in forward if r.opposite_category == cat]
 
     if claim.polarity == "negated":
-        if match:
+        if match or implied:
             return VerdictResult(claim_id=cid, verdict="CONTRADICTED", reason_code="record_contradicts",
-                                 tags=["recorded_effect_denied"], evidence=_record_items(match))
+                                 tags=["recorded_effect_denied" if match else "implied_effect_denied"],
+                                 evidence=_record_items(match or implied))
         if records:  # other effects recorded: says nothing explicit about this one
             return unverifiable("no_evidence", ["negation_not_provable"], _record_items(records))
         return _no_record(cid, gnn, pf, pr, tau_high, cat, ["negation_not_provable"])
@@ -129,12 +159,19 @@ def decide(claim: Claim, forward: Sequence[Record], reverse: Sequence[Record], g
     if match:
         return VerdictResult(claim_id=cid, verdict="SUPPORTED", reason_code="record_confirms",
                              evidence=_record_items(match))
-    if records:
-        tags = ["direction_reversed"] if reversed_dir else ["different_effect"]
+    if implied:
+        return VerdictResult(claim_id=cid, verdict="SUPPORTED", reason_code="record_confirms",
+                             tags=["implied_by_record"], evidence=_record_items(implied))
+    if reversed_dir or opposite:
+        tags = ["direction_reversed"] if reversed_dir else ["opposite_effect_recorded"]
         if gnn is not None and pf >= tau_high:
             tags.append("conflict_gnn_agrees_with_claim")
         return VerdictResult(claim_id=cid, verdict="CONTRADICTED", reason_code="record_contradicts", tags=tags,
-                             evidence=_record_items(reversed_dir or records) + _gnn_items(gnn, cat))
+                             evidence=_record_items(reversed_dir or opposite) + _gnn_items(gnn, cat))
+    if records:  # a record of another effect does not show this effect is false
+        r = _no_record(cid, gnn, pf, pr, tau_high, cat, ["different_effect_recorded"])
+        return r.model_copy(update={"reason_code": "no_matching_record",
+                                    "evidence": _record_items(records) + r.evidence})
     return _no_record(cid, gnn, pf, pr, tau_high, cat)
 
 

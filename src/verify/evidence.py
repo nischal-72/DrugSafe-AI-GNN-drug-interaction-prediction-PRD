@@ -16,6 +16,7 @@ from src.utils.config import load_config
 
 DEFAULT_CONFIG = "configs/verify.yaml"
 CATEGORIES_CSV = "configs/effect_categories.csv"
+IMPLICATIONS_CSV = Path(__file__).resolve().parents[2] / "configs" / "effect_implications.csv"
 
 
 @dataclass(frozen=True)
@@ -27,11 +28,25 @@ class Record:
     symmetric: bool
     text: str
     source_id: str
+    opposite_category: Optional[str] = None  # same quantity, other direction (configs/effect_categories.csv)
 
 
 def load_categories(path: Union[str, Path] = CATEGORIES_CSV) -> pd.DataFrame:
-    """label, effect_category, direction, template_text (one row per label 0..85)."""
+    """label, effect_category, direction, opposite_category, template_text (one row per label 0..85)."""
     return pd.read_csv(path).set_index("label", drop=False).sort_index()
+
+
+@dataclass(frozen=True)
+class Implication:
+    recorded_category: str
+    claim_category: str
+    order: str  # "same": record must be precipitant -> victim; "either": any order (pair-level claim)
+
+
+def load_implications(path: Union[str, Path] = IMPLICATIONS_CSV) -> List[Implication]:
+    df = pd.read_csv(path)
+    assert set(df["order"]) <= {"same", "either"}, f"bad order in {path}"
+    return [Implication(r.recorded_category, r.claim_category, r.order) for r in df.itertuples(index=False)]
 
 
 class RecordStore:
@@ -79,6 +94,7 @@ class RecordStore:
                 precipitant, victim, lbl, row.effect_category, row.direction == "symmetric",
                 fill_template(row.template_text, self.name(precipitant), self.name(victim)),
                 f"{tag}:{precipitant}>{victim}:{lbl}",
+                row.opposite_category if isinstance(row.opposite_category, str) else None,
             ))
         return out
 
