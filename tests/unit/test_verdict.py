@@ -58,11 +58,11 @@ def run(c, g, tau=TAU):
 
 
 # Decision-table rows (PRD 8.4) as (claim, expected verdict, reason, required tags) per GNN level.
-# Records: AP->IB 5 bleeding (directional); WA->AS 65 bleeding (symmetric); FL->WA 46 metabolism_decreased
+# Records: AP->IB 5 anticoagulant (directional); IB->WA 52 antiplatelet (directional); WA->AS 65 bleeding (symmetric); FL->WA 46 metabolism_decreased
 # and 72 serum_concentration_increased (multilabel); SI has no records.
 ROWS = {
     # Row 1: record confirms
-    "effect_forward_match": (claim(AP, IB, cat="bleeding_risk"), "SUPPORTED", "record_confirms", []),
+    "effect_forward_match": (claim(AP, IB, cat="anticoagulant_activity_increased"), "SUPPORTED", "record_confirms", []),
     "symmetric_match_stored_order": (claim(WA, AS, cat="bleeding_risk"), "SUPPORTED", "record_confirms", []),
     "symmetric_match_reverse_order": (claim(AS, WA, cat="bleeding_risk"), "SUPPORTED", "record_confirms", []),
     "multilabel_record_match": (claim(FL, WA, cat="serum_concentration_increased"), "SUPPORTED",
@@ -73,11 +73,11 @@ ROWS = {
                             ["interaction_recorded"]),
     "present_negated_but_recorded": (claim(WA, AS, "interaction_present", pol="negated"), "CONTRADICTED",
                                      "record_contradicts", ["interaction_recorded"]),
-    "direction_reversed": (claim(IB, AP, cat="bleeding_risk"), "CONTRADICTED", "record_contradicts",
+    "direction_reversed": (claim(IB, AP, cat="anticoagulant_activity_increased"), "CONTRADICTED", "record_contradicts",
                            ["direction_reversed"]),
     "different_effect": (claim(AP, IB, cat="qtc_prolongation"), "CONTRADICTED", "record_contradicts",
                          ["different_effect"]),
-    "negated_effect_recorded": (claim(AP, IB, cat="bleeding_risk", pol="negated"), "CONTRADICTED",
+    "negated_effect_recorded": (claim(AP, IB, cat="anticoagulant_activity_increased", pol="negated"), "CONTRADICTED",
                                 "record_contradicts", ["recorded_effect_denied"]),
     # Rows 3/4: no matching record
     "effect_no_record": (claim(SI, IB, cat="bleeding_risk"), "UNVERIFIABLE", None, []),
@@ -120,9 +120,33 @@ def test_decision_table(row, level):
         assert any(e.source == "record" for e in r.evidence)  # citation
 
 
+def test_reversed_claim_on_symmetric_bleeding_label_is_supported():
+    # Record stored as warfarin -> aspirin (label 65, symmetric); the claim names aspirin as precipitant.
+    r = run(claim(AS, WA, cat="bleeding_risk"), gnn(LOW))
+    assert r.verdict == "SUPPORTED" and [e.label for e in r.evidence] == [65]
+
+
+@pytest.mark.parametrize("p,v,cat,label", [
+    (IB, AP, "anticoagulant_activity_increased", 5),  # stored apixaban -> ibuprofen
+    (WA, IB, "antiplatelet_activity_increased", 52),  # stored ibuprofen -> warfarin
+])
+def test_reversed_claim_on_directional_category_is_contradicted(p, v, cat, label):
+    for level in (LOW, HIGH, None):
+        r = run(claim(p, v, cat=cat), None if level is None else gnn(level, cat=cat))
+        assert r.verdict == "CONTRADICTED" and "direction_reversed" in r.tags
+        assert [e.label for e in r.evidence if e.source == "record"] == [label]
+    assert run(claim(v, p, cat=cat), gnn(LOW, cat=cat)).verdict == "SUPPORTED"  # stored direction
+
+
+def test_bleeding_claim_against_directional_anticoagulant_record_is_different_effect():
+    # Strict categories: a symmetric "bleeding risk" claim is not confirmed by a directional label-5 record.
+    r = run(claim(AP, IB, cat="bleeding_risk"), gnn(LOW))
+    assert r.verdict == "CONTRADICTED" and "different_effect" in r.tags
+
+
 def test_conflict_note_when_gnn_agrees_with_contradicted_claim():
-    assert "conflict_gnn_agrees_with_claim" in run(claim(IB, AP, cat="bleeding_risk"), gnn(HIGH)).tags
-    assert "conflict_gnn_agrees_with_claim" not in run(claim(IB, AP, cat="bleeding_risk"), gnn(LOW)).tags
+    assert "conflict_gnn_agrees_with_claim" in run(claim(IB, AP, cat="anticoagulant_activity_increased"), gnn(HIGH, cat="anticoagulant_activity_increased")).tags
+    assert "conflict_gnn_agrees_with_claim" not in run(claim(IB, AP, cat="anticoagulant_activity_increased"), gnn(LOW, cat="anticoagulant_activity_increased")).tags
 
 
 def test_model_prediction_in_reverse_order_only_is_tagged():
@@ -157,7 +181,7 @@ def test_t_b5_hallucination_injection():
         (claim(SI, IB, cat="qtc_prolongation", cid="fake-effect-1"), "UNVERIFIABLE", "low_model_confidence"),
         (claim(SI, AP, cat="bleeding_risk", cid="fake-effect-2"), "UNVERIFIABLE", "low_model_confidence"),
         (claim(SI, WA, "interaction_present", cid="fake-interaction"), "UNVERIFIABLE", "low_model_confidence"),
-        (claim(IB, AP, cat="bleeding_risk", cid="flipped-direction"), "CONTRADICTED", None),
+        (claim(IB, AP, cat="anticoagulant_activity_increased", cid="flipped-direction"), "CONTRADICTED", None),
         (claim(AP, IB, cat="hepatotoxicity_typo", cid="bad-category"), "UNVERIFIABLE", "ambiguous_claim"),
         (claim(None, WA, cat="bleeding_risk", status="unrecognised", cid="unknown-drug"), "UNVERIFIABLE",
          "unrecognised_drug"),
@@ -214,7 +238,7 @@ def test_record_store_text_and_sources():
     assert rev == [] and len(fwd) == 1
     r = fwd[0]
     assert r.text == "Apixaban may increase the anticoagulant activities of Ibuprofen."
-    assert r.source_id == f"TDC-DDI:{AP}>{IB}:5" and r.effect_category == "bleeding_risk" and not r.symmetric
+    assert r.source_id == f"TDC-DDI:{AP}>{IB}:5" and r.effect_category == "anticoagulant_activity_increased" and not r.symmetric
     assert {x.source_id.split(":")[0] for x in store().lookup(FL, WA)} == {"TDC-DDI", "TDC-multilabel"}
 
 

@@ -1,7 +1,7 @@
 label,effect_category,direction,template_text
 48,adverse_effects_symmetric,symmetric,The risk or severity of adverse effects can be increased when #Drug1 is combined with #Drug2.
-5,bleeding_risk,precipitant->victim,#Drug1 may increase the anticoagulant activities of #Drug2.
-52,bleeding_risk,precipitant->victim,#Drug1 may increase the antiplatelet activities of #Drug2.
+5,anticoagulant_activity_increased,precipitant->victim,#Drug1 may increase the anticoagulant activities of #Drug2.
+52,antiplatelet_activity_increased,precipitant->victim,#Drug1 may increase the antiplatelet activities of #Drug2.
 65,bleeding_risk,symmetric,The risk or severity of bleeding can be increased when #Drug1 is combined with #Drug2.
 14,cardiotoxicity,precipitant->victim,#Drug1 may increase the cardiotoxic activities of #Drug2.
 24,cardiotoxicity,precipitant->victim,#Drug1 may increase the atrioventricular blocking (AV block) activities of #Drug2.

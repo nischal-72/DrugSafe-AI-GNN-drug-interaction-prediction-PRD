@@ -36,11 +36,12 @@ SMILES = {
 }
 
 # Directed records (#Drug1 -> #Drug2, reindexed label):
-#   apixaban -> ibuprofen  5  bleeding_risk (directional, as in the benchmark)
+#   apixaban -> ibuprofen  5  anticoagulant_activity_increased (directional, as in the benchmark)
+#   ibuprofen -> warfarin  52 antiplatelet_activity_increased (directional)
 #   warfarin -> aspirin    65 bleeding_risk (symmetric)
 #   fluconazole -> warfarin 46 metabolism_decreased (directional)
 #   simvastatin: no records
-PAIRS = pd.DataFrame({"drug1_id": [AP, WA, FL], "drug2_id": [IB, AS, WA], "label": [5, 65, 46]})
+PAIRS = pd.DataFrame({"drug1_id": [AP, IB, WA, FL], "drug2_id": [IB, WA, AS, WA], "label": [5, 52, 65, 46]})
 MULTILABEL = pd.DataFrame({"drug1_id": [FL], "drug2_id": [WA], "label": [72]})
 
 

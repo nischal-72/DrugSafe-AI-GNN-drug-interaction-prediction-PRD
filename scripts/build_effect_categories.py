@@ -13,7 +13,9 @@ CATEGORIES = {
     "serum_concentration_decreased": [74, 64, 66, 2, 12, 10],
     "therapeutic_efficacy_increased": [7, 68, 33, 35, 37],
     "therapeutic_efficacy_decreased": [69, 44, 13, 16, 28, 36, 51, 4, 60, 75],
-    "bleeding_risk": [5, 52, 65],
+    "bleeding_risk": [65],  # symmetric only
+    "anticoagulant_activity_increased": [5],  # directional
+    "antiplatelet_activity_increased": [52],  # directional
     "thrombosis_risk": [11, 25, 80],
     "qtc_prolongation": [19, 32],
     "cardiotoxicity": [14, 24, 53, 81, 84, 49],

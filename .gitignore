@@ -41,3 +41,6 @@ pitch.txt
 
 # Training logs
 /logs/
+
+# Secrets
+.env
