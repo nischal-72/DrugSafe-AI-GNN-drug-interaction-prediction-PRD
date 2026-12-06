@@ -66,3 +66,28 @@ def test_schema_restricts_effect_category_to_the_list():
     schema = decomposition_schema(CATEGORY_NAMES)
     allowed = schema["properties"]["claims"]["items"]["properties"]["effect_category"]["enum"]
     assert allowed[:-1] == CATEGORY_NAMES and allowed[-1] is None
+
+
+def _effect(label, cat="therapeutic_efficacy_decreased"):
+    return json.dumps({"claims": [{"text": "x", "precipitant": "aspirin", "victim": "ibuprofen", "claim_type": "effect",
+                                   "effect_category": cat, "effect_label_id": label, "polarity": "affirmed"}]})
+
+
+def test_effect_label_id_kept_only_when_it_matches_the_category():
+    from tests.unit.verify_helpers import CATEGORIES
+    llm = StubLLM({"a": _effect(36), "b": _effect(5), "c": _effect(999), "d": _effect(None)})
+    ids = [decompose(q, llm, normaliser(), CATEGORY_NAMES, CATEGORIES).claims[0].effect_label_id for q in "abcd"]
+    assert ids == [36, None, None, None]  # 5 is anticoagulant (other category); 999 does not exist
+
+
+def test_prompt_lists_the_86_label_templates():
+    from tests.unit.verify_helpers import CATEGORIES
+
+    class Capture:
+        def complete(self, system, user, json_schema=None):
+            self.system, self.schema = system, json_schema
+            return _effect(51)
+    cap = Capture()
+    decompose("q", cap, normaliser(), CATEGORY_NAMES, CATEGORIES)
+    assert "51 | therapeutic_efficacy_decreased | #Drug1 may decrease the analgesic activities of #Drug2." in cap.system
+    assert len(cap.schema["properties"]["claims"]["items"]["properties"]["effect_label_id"]["enum"]) == 87

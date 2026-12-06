@@ -6,17 +6,19 @@ records; the GNN can only add an UNVERIFIABLE tag or a conflict note, never SUPP
 
 import re
 from dataclasses import dataclass
-from typing import Iterable, List, Literal, Optional, Sequence
+from typing import Dict, Iterable, List, Literal, Optional, Sequence
 
 from pydantic import BaseModel
 
 from src.verify.claims import OUT_OF_SCOPE_TYPES, Claim
 from src.verify.evidence import (
+    IMPLICATIONS_CSV,
     GNNEvidence,
     GNNEvidenceSource,
     Implication,
     Record,
     RecordStore,
+    load_categories,
     load_implications,
 )
 
@@ -25,7 +27,7 @@ DEFAULT_TAU_HIGH = 0.5  # justified from the eval reliability table, DECISIONS #
 
 
 class EvidenceItem(BaseModel):
-    source: Literal["record", "gnn"]
+    source: Literal["record", "listed", "gnn"]
     source_id: str
     text: str
     label: Optional[int] = None
@@ -81,6 +83,7 @@ def _no_record(claim_id: str, gnn: Optional[GNNEvidence], score_fwd: float, scor
 
 
 _DEFAULT_IMPLICATIONS: Optional[List[Implication]] = None
+_LABEL_PRECISE: Optional[Dict[int, bool]] = None
 
 
 def _default_implications() -> List[Implication]:
@@ -90,10 +93,28 @@ def _default_implications() -> List[Implication]:
     return _DEFAULT_IMPLICATIONS
 
 
+def _label_precise(label: Optional[int]) -> bool:
+    """None (no label named) counts as precise; else the label's `precise` flag from the categories config."""
+    global _LABEL_PRECISE
+    if label is None:
+        return True
+    if _LABEL_PRECISE is None:
+        cats = load_categories(IMPLICATIONS_CSV.parent / "effect_categories.csv")
+        _LABEL_PRECISE = dict(zip(cats["label"], cats["precise"].astype(bool)))
+    return _LABEL_PRECISE.get(label, False)
+
+
+def _listed_item(claim: Claim) -> EvidenceItem:
+    a, b = claim.precipitant_name or claim.precipitant_id, claim.victim_name or claim.victim_id
+    return EvidenceItem(source="listed", source_id=f"DrugBank-list:{claim.precipitant_id}|{claim.victim_id}",
+                        text=f"DrugBank lists an interaction between {a} and {b} (no effect given).")
+
+
 def decide(claim: Claim, forward: Sequence[Record], reverse: Sequence[Record], gnn: Optional[GNNEvidence],
            tau_high: float = DEFAULT_TAU_HIGH, categories: Optional[Sequence[str]] = None,
-           implications: Optional[Sequence[Implication]] = None) -> VerdictResult:
-    """forward = records with the claim's precipitant as #Drug1; reverse = victim as #Drug1.
+           implications: Optional[Sequence[Implication]] = None, listed: bool = False) -> VerdictResult:
+    """forward = records with the claim's precipitant as #Drug1; reverse = victim as #Drug1;
+    listed = DrugBank's id list names the pair (no effect text).
 
     A record of one effect never contradicts a claim of another effect; only an absence claim, a reversed
     directional record, or the opposite direction of the same quantity (opposite_category) contradicts.
@@ -109,6 +130,8 @@ def decide(claim: Claim, forward: Sequence[Record], reverse: Sequence[Record], g
         return unverifiable("out_of_scope")
     if claim.drug_status == "unrecognised":
         return unverifiable("unrecognised_drug")
+    if claim.drug_status == "needs_confirmation":  # fuzzy name: never verified without the user's confirmation
+        return unverifiable("ambiguous_claim", ["name_needs_confirmation"])
     if claim.drug_status == "ambiguous" or not claim.precipitant_id or not claim.victim_id:
         return unverifiable("ambiguous_claim")
 
@@ -120,40 +143,50 @@ def decide(claim: Claim, forward: Sequence[Record], reverse: Sequence[Record], g
         return unverifiable("no_evidence", ["severity_not_recorded"], _record_items(records) + _gnn_items(gnn, None))
 
     absent = (claim.claim_type == "interaction_absent") != (claim.polarity == "negated")
+    known = _record_items(records) + ([_listed_item(claim)] if listed else [])
     if claim.claim_type in ("interaction_present", "interaction_absent"):
         if absent:
-            if records:
+            if records or listed:
                 return VerdictResult(claim_id=cid, verdict="CONTRADICTED", reason_code="record_contradicts",
-                                     tags=["interaction_recorded"], evidence=_record_items(records))
+                                     tags=["interaction_recorded" if records else "interaction_listed"],
+                                     evidence=known)
             return _no_record(cid, gnn, gf, gr, tau_high, None, ["absence_not_provable"])
-        if records:
+        if records or listed:  # "they interact", no specific effect
             return VerdictResult(claim_id=cid, verdict="SUPPORTED", reason_code="record_confirms",
-                                 evidence=_record_items(records))
+                                 tags=["listed_unspecified"], evidence=known)
         return _no_record(cid, gnn, gf, gr, tau_high, None)
 
     # effect claims
     cat = claim.effect_category
     if not cat or (categories is not None and cat not in categories):
         return unverifiable("ambiguous_claim", ["no_effect_category"])
-    match = [r for r in forward if r.effect_category == cat] + \
-            [r for r in reverse if r.effect_category == cat and r.symmetric]
-    reversed_dir = [r for r in reverse if r.effect_category == cat and not r.symmetric]
+    lbl = claim.effect_label_id
+    claim_precise = _label_precise(lbl)
+
+    def fits(r: Record) -> bool:  # an imprecise label on either side needs the same label
+        return r.label == lbl or (r.precise and claim_precise)
+
+    same_cat = [r for r in forward if r.effect_category == cat] + \
+               [r for r in reverse if r.effect_category == cat and r.symmetric]
+    match = [r for r in same_cat if fits(r)]
+    reversed_dir = [r for r in reverse if r.effect_category == cat and not r.symmetric and fits(r)]
+    implied = []
+    if claim_precise:
+        for rule in implications:
+            if rule.claim_category == cat:
+                pool = records if rule.order == "either" else forward
+                implied += [r for r in pool if r.effect_category == rule.recorded_category]
+    opposite = [r for r in forward if r.opposite_category == cat] if claim_precise else []
     pf = gnn.forward.category_probs.get(cat, 0.0) if gnn else 0.0
     pr = gnn.reverse.category_probs.get(cat, 0.0) if gnn else 0.0
-    implied = []
-    for rule in implications:
-        if rule.claim_category == cat:
-            pool = records if rule.order == "either" else forward
-            implied += [r for r in pool if r.effect_category == rule.recorded_category]
-    opposite = [r for r in forward if r.opposite_category == cat]
 
     if claim.polarity == "negated":
         if match or implied:
             return VerdictResult(claim_id=cid, verdict="CONTRADICTED", reason_code="record_contradicts",
                                  tags=["recorded_effect_denied" if match else "implied_effect_denied"],
                                  evidence=_record_items(match or implied))
-        if records:  # other effects recorded: says nothing explicit about this one
-            return unverifiable("no_evidence", ["negation_not_provable"], _record_items(records))
+        if records or listed:  # other effects recorded: says nothing explicit about this one
+            return unverifiable("no_evidence", ["negation_not_provable"], known)
         return _no_record(cid, gnn, pf, pr, tau_high, cat, ["negation_not_provable"])
 
     if match:
@@ -168,10 +201,12 @@ def decide(claim: Claim, forward: Sequence[Record], reverse: Sequence[Record], g
             tags.append("conflict_gnn_agrees_with_claim")
         return VerdictResult(claim_id=cid, verdict="CONTRADICTED", reason_code="record_contradicts", tags=tags,
                              evidence=_record_items(reversed_dir or opposite) + _gnn_items(gnn, cat))
-    if records:  # a record of another effect does not show this effect is false
-        r = _no_record(cid, gnn, pf, pr, tau_high, cat, ["different_effect_recorded"])
-        return r.model_copy(update={"reason_code": "no_matching_record",
-                                    "evidence": _record_items(records) + r.evidence})
+    if records or listed:  # a record of another effect (or a bare listing) does not show this effect is false
+        tags = ["category_level_only"] if same_cat else (["different_effect_recorded"] if records else [])
+        if listed:
+            tags.append("listed_in_drugbank_no_detail")
+        r = _no_record(cid, gnn, pf, pr, tau_high, cat, tags)
+        return r.model_copy(update={"reason_code": "no_matching_record", "evidence": known + r.evidence})
     return _no_record(cid, gnn, pf, pr, tau_high, cat)
 
 
@@ -181,12 +216,13 @@ def verify_claims(claims: Sequence[Claim], store: RecordStore, gnn_source: Optio
     cats = list(store.categories["effect_category"].unique())
     out = []
     for c in claims:
-        fwd, rev, gnn = [], [], None
+        fwd, rev, gnn, listed = [], [], None, False
         if c.precipitant_id and c.victim_id and c.drug_status == "resolved":
             fwd, rev = store.records_for_pair(c.precipitant_id, c.victim_id)
+            listed = store.listed(c.precipitant_id, c.victim_id)
             if gnn_source is not None and c.claim_type not in OUT_OF_SCOPE_TYPES:
                 gnn = gnn_source.get(c.precipitant_id, c.victim_id)
-        out.append(decide(c, fwd, rev, gnn, tau_high, cats))
+        out.append(decide(c, fwd, rev, gnn, tau_high, cats, listed=listed))
     return out
 
 
@@ -204,7 +240,7 @@ APPROVED_TEMPLATES = (CAUTION_RECORD, CAUTION_MODEL, NONE_FOUND, COUNTS)
 class PairFinding:
     a_name: str
     b_name: str
-    record_found: bool
+    record_found: bool  # a TDC record or a DrugBank id-list entry
     model_predicted: bool  # GNN confidence >= tau_high in either order
 
 
@@ -213,7 +249,7 @@ def pair_finding(a: str, b: str, store: RecordStore, gnn_source: Optional[GNNEvi
     fwd, rev = store.records_for_pair(a, b)
     gnn = gnn_source.get(a, b) if gnn_source is not None else None
     predicted = gnn is not None and max(gnn.forward.confidence, gnn.reverse.confidence) >= tau_high
-    return PairFinding(store.name(a), store.name(b), bool(fwd or rev), predicted)
+    return PairFinding(store.name(a), store.name(b), bool(fwd or rev or store.listed(a, b)), predicted)
 
 
 def summarise(findings: Sequence[PairFinding], results: Sequence[VerdictResult] = ()) -> str:

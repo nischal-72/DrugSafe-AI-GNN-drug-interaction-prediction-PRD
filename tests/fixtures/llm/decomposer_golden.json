@@ -126,8 +126,8 @@
       {
         "claim_type": "interaction_present",
         "precipitant_id": "DB00682",
-        "victim_id": "DB01050",
-        "drug_status": "resolved",
+        "victim_id": null,
+        "drug_status": "needs_confirmation",
         "effect_category": null,
         "polarity": "affirmed"
       }

@@ -184,9 +184,9 @@ Turn a free-text medication answer into atomic claims and label each one with a 
 
 | ID | Requirement |
 | --- | --- |
-| FR-B1 | **Drug normalisation.** Extract drug mentions from the query and map brand names, generics and synonyms to DrugBank IDs using the DrugBank synonym table plus fuzzy matching with a threshold. Ambiguous matches are returned for user confirmation; unknown names are reported as unrecognised. |
+| FR-B1 | **Drug normalisation.** Extract drug mentions from the query and map brand names, generics and synonyms to DrugBank IDs using the DrugBank synonym table plus fuzzy matching with a threshold. Only exact (case-insensitive) matches resolve; a fuzzy hit is never accepted automatically and returns `needs_confirmation` with its candidates and score (Rev 1.3). A name shared by several drugs is ambiguous and returned for confirmation; unknown names are reported as unrecognised. |
 | FR-B2 | **Answer generation.** The LLM answers the question given the DrugBank pair record when one exists. The same LLM without the verification layer is the baseline in the headline comparison. |
-| FR-B3 | **Claim decomposition.** The LLM, constrained to a JSON schema, outputs atomic claims: `id`, `text`, `drug_a`, `drug_b`, `precipitant_drug`, `affected_drug`, `claim_type` (interaction\_present, interaction\_absent, effect, severity, advice, other), `effect_category`, `polarity`. One relation per claim. Claims of type advice or other (dosing, timing, lifestyle) are always UNVERIFIABLE with reason `out_of_scope`. |
+| FR-B3 | **Claim decomposition.** The LLM, constrained to a JSON schema, outputs atomic claims: `id`, `text`, `drug_a`, `drug_b`, `precipitant_drug`, `affected_drug`, `claim_type` (interaction\_present, interaction\_absent, effect, severity, advice, other), `effect_category`, `effect_label_id` (one of the 86 label templates, or null), `polarity`. One relation per claim. Claims of type advice or other (dosing, timing, lifestyle) are always UNVERIFIABLE with reason `out_of_scope`. |
 | FR-B4 | **GNN evidence.** Call `predict_pair`; convert the top-k types and calibrated probabilities into structured evidence with a canonical sentence. A confidence threshold τ\_high (tuned on validation data) decides whether the model “asserts” an interaction. |
 | FR-B5 | **DrugBank evidence.** (i) Exact lookup of the pair in the DDI table, returning the interaction type and description text; (ii) BM25 retrieval over DrugBank interaction descriptions and drug monograph fields (pharmacodynamics, toxicity, metabolism) for claims the pair lookup does not cover. Top-k passages are returned with source IDs. |
 | FR-B6 | **Claim–evidence matching.** A curated mapping table (built in week 11) links claim `effect_category` values to the 86 DrugBank interaction types and their direction (for example, “increases bleeding risk” → anticoagulant / bleeding-related types). Matching compares pair, type and direction (distinguishing precipitant from affected drug for the 79 directional classes). |
@@ -198,14 +198,18 @@ Turn a free-text medication answer into atomic claims and label each one with a 
 
 | DrugBank evidence | GNN evidence | Verdict | Display |
 | --- | --- | --- | --- |
-| Confirms the claim, or records a category that implies it (`configs/effect_implications.csv`, same direction unless the claimed category is symmetric) | any | SUPPORTED (tag `implied_by_record` for an implication) | ✓ with DrugBank citation |
-| Contradicts the claim: claim says no interaction and a record exists; reversed direction on a directional category; or the opposite direction of the same quantity (`opposite_category` in `configs/effect_categories.csv`) | any | CONTRADICTED | ✗ with citation; conflict note if the GNN agrees with the claim |
+| Confirms the claim, or records a category that implies it (`configs/effect_implications.csv`, same direction unless the claimed category is symmetric). For a category or label with `precise=false` (`configs/effect_categories.csv`) the record must have the claim's `effect_label_id` | any | SUPPORTED (tag `implied_by_record` for an implication) | ✓ with DrugBank citation |
+| Claim says the drugs interact, no effect named (`interaction_present`), and a record exists or DrugBank's id list names the pair | any | SUPPORTED, tag `listed_unspecified` | ✓ with citation |
+| Contradicts the claim: claim says no interaction and a record exists or the pair is in DrugBank's id list; reversed direction on a directional category; or the opposite direction of the same quantity (`opposite_category` in `configs/effect_categories.csv`) | any | CONTRADICTED | ✗ with citation; conflict note if the GNN agrees with the claim |
 | Records exist for the pair, but only of other effects (none matches, implies or opposes the claim) | any | UNVERIFIABLE (`no_matching_record`, tag `different_effect_recorded`) | ⚠ with the recorded effects shown |
+| A record of the claimed category exists but is `precise=false` and names another label (or the claim names none) | any | UNVERIFIABLE (`no_matching_record`, tag `category_level_only`) | ⚠ with the recorded effects shown |
+| No matching record, but DrugBank's id list names the pair (no effect text) | any | UNVERIFIABLE (`no_matching_record`, tag `listed_in_drugbank_no_detail`) | ⚠ “DrugBank lists an interaction, effect not given” |
 | No matching record | Predicts the claimed interaction with confidence ≥ τ\_high | UNVERIFIABLE, tag `model_predicted_unconfirmed` | ⚠ “Predicted by model, not confirmed in DrugBank” |
 | No matching record | Does not predict it, or confidence < τ\_high | UNVERIFIABLE (`no_evidence` or `low_model_confidence`) | ⚠ |
 | Claim is advice / dosing / other | any | UNVERIFIABLE (`out_of_scope`) | ⚠ |
+| A drug name came from a fuzzy match and was not confirmed | any | UNVERIFIABLE (`ambiguous_claim`, tag `name_needs_confirmation`); the pipeline asks for confirmation before calling the LLM | ⚠ |
 
-A claim asserting “no interaction” can only be SUPPORTED by explicit evidence, never by the lack of a record. A record of one effect never shows that a different effect is false (Rev 1.2, DECISIONS #34).
+A claim asserting “no interaction” can only be SUPPORTED by explicit evidence, never by the lack of a record. A record of one effect never shows that a different effect is false (Rev 1.2, DECISIONS #34). Rev 1.3 (DECISIONS #35-#37): name confirmation, `precise` labels and the DrugBank id-list tier.
 
 ### 8.5 Documented design decisions
 
@@ -445,7 +449,7 @@ drugsafe/
 
 | ID | Check |
 | --- | --- |
-| T-B1 | Normalisation: a brand name, its upper-case form and its generic name resolve to the same DrugBank ID (for example Advil / ADVIL / ibuprofen; Eliquis / apixaban); a close misspelling resolves above the fuzzy threshold; `xyzzyx` is reported unrecognised; ambiguous input returns candidates |
+| T-B1 | Normalisation: a brand name, its upper-case form and its generic name resolve to the same DrugBank ID (for example Advil / ADVIL / ibuprofen; Eliquis / apixaban); a close misspelling returns `needs_confirmation` (never resolves automatically), and look-alike names (hydroxyzine/hydralazine, clonidine/clonazepam, metformin/metronidazole, lamotrigine/lamivudine, prednisone/prednisolone) never resolve to each other; `xyzzyx` is reported unrecognised; ambiguous input returns candidates |
 | T-B2 | Decomposer: the 20 recorded LLM outputs produce the expected claims; every claim validates against the schema and contains a single relation; malformed JSON triggers a bounded retry and then a graceful failure; dosing and lifestyle claims get type advice or other |
 | T-B3 | DrugBank lookup: every fixture pair is found, in either drug order; an unknown pair returns an empty result; BM25 recall@3 ≥ 0.95 on queries derived from fixture descriptions |
 | T-B4 | Verdict engine: parametrised over every row of the decision table, crossed with claim polarity and GNN confidence above and below τ\_high; SUPPORTED always has non-empty evidence; an interaction\_absent claim is never SUPPORTED without explicit evidence; output is deterministic; raising GNN confidence never changes a SUPPORTED or CONTRADICTED verdict |

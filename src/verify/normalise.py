@@ -7,7 +7,7 @@ from typing import Dict, Iterable, List, Literal, Optional, Set
 import pandas as pd
 from rapidfuzz import fuzz, process
 
-Status = Literal["resolved", "ambiguous", "unrecognised"]
+Status = Literal["resolved", "needs_confirmation", "ambiguous", "unrecognised"]
 
 # Digits are already rejected by _ALLOWED (CAS/UNII/ChEMBL ids); these catch letter-only prefixes.
 _REGISTRY = re.compile(r"^(UNII|EINECS|CAS|HSDB|BRN|NSC|CHEMBL|SCHEMBL|ZINC)\b|^[A-Z]{14}-[A-Z]{10}-[A-Z]$")  # last: InChIKey
@@ -18,7 +18,8 @@ _SALT = re.compile(
 )
 _CHEM_WORD = re.compile(r"(yl|oxy|ate|ide)$", re.IGNORECASE)  # only checked in multi-word names
 _STOP = {"and", "with", "the", "can", "take", "for", "are", "not", "may", "drug", "drugs", "tablet",
-         "tablets", "mg", "together", "should", "does", "interaction", "interact", "combined"}
+         "tablets", "mg", "together", "should", "does", "interaction", "interact", "combined", "is", "or",
+         "of", "to", "in", "on", "it", "my", "me", "a", "an", "i", "if", "any", "that", "this", "these"}
 
 
 def looks_like_drug_name(s: str, max_len: int = 40) -> bool:
@@ -60,8 +61,9 @@ class Mention:
 class Normaliser:
     """Maps names (canonical, synonyms, brands) to DrugBank ids.
 
-    A key shared by several drugs, or fuzzy candidates of different drugs within `margin` of the
-    best score, gives an ambiguous result with candidates for the user to confirm.
+    Only exact (case-insensitive) names resolve. A key shared by several drugs is `ambiguous`; a fuzzy
+    hit is never accepted automatically: it is `needs_confirmation` with every candidate within `margin`
+    of the best score (look-alike names such as hydroxyzine/hydralazine differ in one or two letters).
     """
 
     def __init__(self, names: pd.DataFrame, threshold: float = 88.0, margin: float = 2.0,
@@ -90,31 +92,45 @@ class Normaliser:
             if hits:
                 best = hits[0][1]
                 ids = sorted({d for k, s, _ in hits if s >= best - self.margin for d in self.index[k]})
-                if len(ids) == 1:
-                    return Mention(name, "resolved", ids[0], ids, float(best))
-                return Mention(name, "ambiguous", None, ids, float(best))
+                return Mention(name, "needs_confirmation", None, ids, float(best))
         return Mention(name, "unrecognised")
 
     def find_mentions(self, text: str) -> List[Mention]:
-        """Greedy longest-first scan of word n-grams; returns resolved and ambiguous mentions."""
+        """Greedy scan of word n-grams; returns every mention that is not unrecognised.
+
+        At each position an exact name (longest first) wins over any fuzzy hit; fuzzy matching only tries
+        spans without punctuation inside and without a stopword at either end (e.g. not "bupropion, is").
+        """
         words = [(m.group(), m.start(), m.end()) for m in re.finditer(r"[A-Za-z][A-Za-z'\-]*", text)]
         out: List[Mention] = []
         i = 0
         while i < len(words):
-            found = None
+            spans = []
             for n in range(min(self._max_words, len(words) - i), 0, -1):
                 span = words[i:i + n]
                 phrase = text[span[0][1]:span[-1][2]]
                 if n == 1 and (phrase.casefold() in _STOP or len(phrase) < 3):
                     continue
-                m = self.resolve(phrase)
-                if m.status != "unrecognised":
-                    m.start, m.end = span[0][1], span[-1][2]
-                    found = (m, n)
+                spans.append((n, span, phrase))
+            found = None
+            for n, span, phrase in spans:  # exact pass
+                if phrase.strip().casefold() in self.index:
+                    found = (self.resolve(phrase), span, n)
                     break
+            if found is None:
+                for n, span, phrase in spans:  # fuzzy pass
+                    clean = all(text[a[2]:b[1]].isspace() for a, b in zip(span, span[1:]))
+                    if n > 1 and (not clean or span[0][0].casefold() in _STOP or span[-1][0].casefold() in _STOP):
+                        continue
+                    m = self.resolve(phrase)
+                    if m.status != "unrecognised":
+                        found = (m, span, n)
+                        break
             if found:
-                out.append(found[0])
-                i += found[1]
+                m, span, n = found
+                m.start, m.end = span[0][1], span[-1][2]
+                out.append(m)
+                i += n
             else:
                 i += 1
         return out

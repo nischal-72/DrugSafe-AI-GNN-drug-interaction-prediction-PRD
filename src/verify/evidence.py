@@ -29,10 +29,11 @@ class Record:
     text: str
     source_id: str
     opposite_category: Optional[str] = None  # same quantity, other direction (configs/effect_categories.csv)
+    precise: bool = True  # false: supports only a claim naming the same label (effect_label_id)
 
 
 def load_categories(path: Union[str, Path] = CATEGORIES_CSV) -> pd.DataFrame:
-    """label, effect_category, direction, opposite_category, template_text (one row per label 0..85)."""
+    """label, effect_category, direction, opposite_category, precise, template_text (one row per label 0..85)."""
     return pd.read_csv(path).set_index("label", drop=False).sort_index()
 
 
@@ -59,9 +60,12 @@ class RecordStore:
         names: Dict[str, str],
         multilabel: Optional[pd.DataFrame] = None,
         exclude_drugs: Iterable[str] = (),
+        listed: Optional[pd.DataFrame] = None,
     ):
         self.categories, self.names = categories, names
         self.exclude = set(exclude_drugs)
+        # DrugBank id-list tier: unordered pairs listed as interacting, no effect text (DECISIONS #35)
+        self._listed = set() if listed is None else {frozenset(p) for p in zip(listed["drug_a"], listed["drug_b"])}
         self._index: Dict[Tuple[str, str], List[Tuple[int, str]]] = {}
         for df, tag in ((pairs, "TDC-DDI"), (multilabel, "TDC-multilabel")):
             if df is None or df.empty:
@@ -77,8 +81,9 @@ class RecordStore:
         ml = pd.read_csv(d / "multilabel_pairs.csv")
         ml["label"] = ml["original_label"] - 1  # multilabel table stores 1-based TDC labels
         names = pd.read_parquet(d / "drug_names.parquet", columns=["drugbank_id", "canonical_name"])
+        listed = pd.read_parquet(d / "db_listed_pairs.parquet") if (d / "db_listed_pairs.parquet").is_file() else None
         return cls(pairs, load_categories(categories_path), dict(zip(names.drugbank_id, names.canonical_name)),
-                   ml, exclude_drugs)
+                   ml, exclude_drugs, listed)
 
     def name(self, drug_id: str) -> str:
         return self.names.get(drug_id, drug_id)
@@ -95,8 +100,13 @@ class RecordStore:
                 fill_template(row.template_text, self.name(precipitant), self.name(victim)),
                 f"{tag}:{precipitant}>{victim}:{lbl}",
                 row.opposite_category if isinstance(row.opposite_category, str) else None,
+                bool(row.precise) if "precise" in row.index else True,
             ))
         return out
+
+    def listed(self, a: str, b: str) -> bool:
+        """DrugBank lists an interaction between a and b (either order); hidden for excluded drugs."""
+        return a not in self.exclude and b not in self.exclude and frozenset((a, b)) in self._listed
 
     def records_for_pair(self, precipitant: str, victim: str) -> Tuple[List[Record], List[Record]]:
         """(forward = precipitant as #Drug1, reverse = victim as #Drug1)."""

@@ -41,15 +41,17 @@ SMILES = {
 #   warfarin -> aspirin    65 bleeding_risk (symmetric)
 #   fluconazole -> warfarin 46 metabolism_decreased (directional)
 #   aspirin -> fluconazole  3 metabolism_increased (fixture only, for implication/opposite tests)
-#   simvastatin: no records
-PAIRS = pd.DataFrame({"drug1_id": [AP, IB, WA, FL, AS], "drug2_id": [IB, WA, AS, WA, FL],
-                      "label": [5, 52, 65, 46, 3]})
+#   aspirin -> ibuprofen   51 "decrease the analgesic activities" (fixture only, imprecise category)
+#   simvastatin: no records; listed (DrugBank id list, no effect) with fluconazole only
+PAIRS = pd.DataFrame({"drug1_id": [AP, IB, WA, FL, AS, AS], "drug2_id": [IB, WA, AS, WA, FL, IB],
+                      "label": [5, 52, 65, 46, 3, 51]})
 MULTILABEL = pd.DataFrame({"drug1_id": [FL], "drug2_id": [WA], "label": [72]})
+LISTED = pd.DataFrame({"drug_a": [AP, FL], "drug_b": [IB, SI]})  # unordered; AP-IB also has a TDC record
 
 
 def normaliser(threshold: float = 88.0) -> Normaliser:
     return Normaliser(NAMES, threshold=threshold)
 
 
-def store(exclude=()) -> RecordStore:
-    return RecordStore(PAIRS, CATEGORIES, NAME_OF, MULTILABEL, exclude_drugs=exclude)
+def store(exclude=(), listed=LISTED) -> RecordStore:
+    return RecordStore(PAIRS, CATEGORIES, NAME_OF, MULTILABEL, exclude_drugs=exclude, listed=listed)

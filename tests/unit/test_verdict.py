@@ -37,9 +37,9 @@ TAU = 0.5
 LOW, HIGH = 0.2, 0.9
 
 
-def claim(p, v, ctype="effect", cat=None, pol="affirmed", status="resolved", cid="c1"):
+def claim(p, v, ctype="effect", cat=None, pol="affirmed", status="resolved", cid="c1", label=None):
     return Claim(id=cid, text="t", precipitant_id=p, victim_id=v, claim_type=ctype, effect_category=cat,
-                 polarity=pol, drug_status=status)
+                 polarity=pol, drug_status=status, effect_label_id=label)
 
 
 def gnn(conf_fwd, conf_rev=None, cat="bleeding_risk"):
@@ -53,13 +53,16 @@ def gnn(conf_fwd, conf_rev=None, cat="bleeding_risk"):
 
 
 def run(c, g, tau=TAU):
-    fwd, rev = store().records_for_pair(c.precipitant_id, c.victim_id) if c.precipitant_id and c.victim_id else ([], [])
-    return decide(c, fwd, rev, g, tau, CATEGORY_NAMES)
+    st = store()
+    fwd, rev = st.records_for_pair(c.precipitant_id, c.victim_id) if c.precipitant_id and c.victim_id else ([], [])
+    listed = bool(c.precipitant_id and c.victim_id and st.listed(c.precipitant_id, c.victim_id))
+    return decide(c, fwd, rev, g, tau, CATEGORY_NAMES, listed=listed)
 
 
 # Decision-table rows (PRD 8.4) as (claim, expected verdict, reason, required tags) per GNN level.
 # Records: AP->IB 5 anticoagulant (directional); IB->WA 52 antiplatelet (directional); WA->AS 65 bleeding (symmetric); FL->WA 46 metabolism_decreased
-# and 72 serum_concentration_increased (multilabel); AS->FL 3 metabolism_increased; SI has no records.
+# and 72 serum_concentration_increased (multilabel); AS->FL 3 metabolism_increased; AS->IB 51 (imprecise);
+# SI has no records; FL-SI is listed in DrugBank's id list only.
 ROWS = {
     # Row 1: record confirms
     "effect_forward_match": (claim(AP, IB, cat="anticoagulant_activity_increased"), "SUPPORTED", "record_confirms", []),
@@ -67,7 +70,12 @@ ROWS = {
     "symmetric_match_reverse_order": (claim(AS, WA, cat="bleeding_risk"), "SUPPORTED", "record_confirms", []),
     "multilabel_record_match": (claim(FL, WA, cat="serum_concentration_increased"), "SUPPORTED",
                                 "record_confirms", []),
-    "interaction_present_record": (claim(IB, AP, "interaction_present"), "SUPPORTED", "record_confirms", []),
+    "interaction_present_record": (claim(IB, AP, "interaction_present"), "SUPPORTED", "record_confirms",
+                                   ["listed_unspecified"]),
+    "interaction_present_listed_only": (claim(SI, FL, "interaction_present"), "SUPPORTED", "record_confirms",
+                                        ["listed_unspecified"]),
+    "imprecise_same_label": (claim(AS, IB, cat="therapeutic_efficacy_decreased", label=51), "SUPPORTED",
+                             "record_confirms", []),
     # Row 1b: a recorded category implies the claimed one (configs/effect_implications.csv)
     "implied_bleeding_from_anticoagulant": (claim(IB, AP, cat="bleeding_risk"), "SUPPORTED", "record_confirms",
                                             ["implied_by_record"]),
@@ -82,6 +90,8 @@ ROWS = {
                             ["interaction_recorded"]),
     "present_negated_but_recorded": (claim(WA, AS, "interaction_present", pol="negated"), "CONTRADICTED",
                                      "record_contradicts", ["interaction_recorded"]),
+    "absent_but_listed": (claim(FL, SI, "interaction_absent"), "CONTRADICTED", "record_contradicts",
+                          ["interaction_listed"]),
     "direction_reversed": (claim(IB, AP, cat="anticoagulant_activity_increased"), "CONTRADICTED", "record_contradicts",
                            ["direction_reversed"]),
     "opposite_metabolism": (claim(AS, FL, cat="metabolism_decreased"), "CONTRADICTED", "record_contradicts",
@@ -95,6 +105,14 @@ ROWS = {
                          ["different_effect_recorded"]),
     "implication_needs_same_order": (claim(FL, AS, cat="serum_concentration_decreased"), "UNVERIFIABLE",
                                      "no_matching_record", ["different_effect_recorded"]),
+    "imprecise_other_label": (claim(AS, IB, cat="therapeutic_efficacy_decreased", label=36), "UNVERIFIABLE",
+                              "no_matching_record", ["category_level_only"]),
+    "imprecise_no_label": (claim(AS, IB, cat="therapeutic_efficacy_decreased"), "UNVERIFIABLE",
+                           "no_matching_record", ["category_level_only"]),
+    "imprecise_claim_label_in_precise_category": (claim(FL, WA, cat="serum_concentration_increased", label=42),
+                                                  "UNVERIFIABLE", "no_matching_record", ["category_level_only"]),
+    "effect_listed_only": (claim(SI, FL, cat="qtc_prolongation"), "UNVERIFIABLE", "no_matching_record",
+                           ["listed_in_drugbank_no_detail"]),
     "effect_no_record": (claim(SI, IB, cat="bleeding_risk"), "UNVERIFIABLE", None, []),
     "present_no_record": (claim(SI, IB, "interaction_present"), "UNVERIFIABLE", None, []),
     "absent_no_record": (claim(SI, IB, "interaction_absent"), "UNVERIFIABLE", None, ["absence_not_provable"]),
@@ -130,9 +148,9 @@ def test_decision_table(row, level):
     else:  # PRD row 4
         assert r.reason_code == "low_model_confidence" and "model_predicted_unconfirmed" not in r.tags
     if r.verdict == "SUPPORTED":
-        assert r.evidence and all(e.source == "record" for e in r.evidence)
+        assert r.evidence and all(e.source in ("record", "listed") for e in r.evidence)
     if r.verdict in ("SUPPORTED", "CONTRADICTED"):
-        assert any(e.source == "record" for e in r.evidence)  # citation
+        assert any(e.source in ("record", "listed") for e in r.evidence)  # citation
 
 
 def test_reversed_claim_on_symmetric_bleeding_label_is_supported():
@@ -169,6 +187,24 @@ def test_different_effect_lists_every_recorded_effect():
         assert "different_effect_recorded" in r.tags
         assert sorted(e.label for e in r.evidence if e.source == "record") == [46, 72]
         assert all(e.text for e in r.evidence if e.source == "record")
+
+
+def test_recorded_analgesic_effect_does_not_support_antihypertensive_claim():
+    # Record: aspirin -> ibuprofen, label 51 "may decrease the analgesic activities" (therapeutic_efficacy_decreased).
+    r = run(claim(AS, IB, cat="therapeutic_efficacy_decreased", label=36), gnn(HIGH, cat="therapeutic_efficacy_decreased"))
+    assert (r.verdict, r.reason_code) == ("UNVERIFIABLE", "no_matching_record") and "category_level_only" in r.tags
+    rec = [e for e in r.evidence if e.source == "record"]
+    assert [e.label for e in rec] == [51] and "analgesic" in rec[0].text
+    neg = run(claim(AS, IB, cat="therapeutic_efficacy_decreased", label=36, pol="negated"), gnn(LOW))
+    assert neg.verdict == "UNVERIFIABLE"  # nor contradicts a denial of a different label
+
+
+def test_listed_tier_is_hidden_for_excluded_drugs_and_cited():
+    assert store().listed(SI, FL) and store().listed(FL, SI) and not store().listed(SI, IB)
+    assert not store(exclude=[SI]).listed(SI, FL)
+    r = run(claim(SI, FL, "interaction_present"), gnn(LOW))
+    assert [e.source for e in r.evidence] == ["listed"] and SI in r.evidence[0].text  # no names on the claim
+    assert pair_finding(SI, FL, store(), None).record_found
 
 
 def test_opposite_pairs_only_contradict_in_stored_direction():
@@ -221,6 +257,12 @@ def test_t_b5_hallucination_injection():
          "unrecognised_drug"),
         (claim(IB, AP, "advice", cid="dosing"), "UNVERIFIABLE", "out_of_scope"),
         (claim(SI, IB, "interaction_absent", cid="absent-no-record"), "UNVERIFIABLE", None),
+        (claim(SI, FL, "interaction_absent", cid="no-interaction-listed"), "CONTRADICTED", None),
+        (claim(SI, FL, cat="bleeding_risk", cid="fake-effect-listed-pair"), "UNVERIFIABLE", "no_matching_record"),
+        (claim(AS, IB, cat="therapeutic_efficacy_decreased", label=36, cid="wrong-label-same-category"),
+         "UNVERIFIABLE", "no_matching_record"),
+        (claim(FL, WA, cat="serum_concentration_increased", label=42, cid="imprecise-label"), "UNVERIFIABLE",
+         "no_matching_record"),
     ]
     results = [run(c, gnn(LOW)) for c, _, _ in injected]
     for (c, verdict, reason), r in zip(injected, results):

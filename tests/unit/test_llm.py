@@ -1,11 +1,12 @@
 """LLM client tests with mocked HTTP (no network)."""
 
 import json
+import os
 
 import pytest
 import requests
 
-from src.interfaces.llm import GroqClient, LLMError, StubLLM
+from src.interfaces.llm import GroqClient, LLMError, StubLLM, load_env
 
 
 class FakeResponse:
@@ -125,3 +126,18 @@ def test_stub_llm_replays_and_rejects_unknown(tmp_path):
     f = tmp_path / "rec.json"
     f.write_text(json.dumps([{"input": "a", "llm_output": "{}"}]))
     assert StubLLM.from_file(f).complete("", "a") == "{}"
+
+
+def test_load_env_sets_missing_variables_only(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("# comment\nDS_TEST_A=one\nDS_TEST_B=\"two\"\nDS_TEST_EMPTY=\nnot a line\n", encoding="utf-8")
+    monkeypatch.delenv("DS_TEST_A", raising=False)
+    monkeypatch.delenv("DS_TEST_EMPTY", raising=False)
+    monkeypatch.setenv("DS_TEST_B", "kept")
+    try:
+        assert load_env(env) == ["DS_TEST_A", "DS_TEST_EMPTY"]
+        assert (os.environ["DS_TEST_A"], os.environ["DS_TEST_B"], os.environ["DS_TEST_EMPTY"]) == ("one", "kept", "")
+    finally:
+        os.environ.pop("DS_TEST_A", None)
+        os.environ.pop("DS_TEST_EMPTY", None)
+    assert load_env(tmp_path / "missing.env") == []

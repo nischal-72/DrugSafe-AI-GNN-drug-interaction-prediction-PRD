@@ -21,6 +21,27 @@ class LLMError(RuntimeError):
     """The LLM call failed (missing config, HTTP error after retries, timeout, invalid output)."""
 
 
+def load_env(path: Union[str, Path] = ".env") -> list:
+    """Copy KEY=VALUE lines of a .env file into os.environ (existing variables win).
+
+    Returns the names it set; never logs or returns values. python-dotenv is not installed.
+    """
+    p = Path(path)
+    if not p.is_file():
+        return []
+    names = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip().strip('"').strip("'")
+        if k and k not in os.environ:
+            os.environ[k] = v
+            names.append(k)
+    return names
+
+
 class LLMClient(Protocol):
     def complete(self, system: str, user: str, json_schema: Optional[dict] = None) -> str: ...
 
@@ -72,6 +93,8 @@ class GroqClient:
         self.timeout, self.max_retries, self.backoff = timeout, max_retries, backoff
         self.session = session or requests.Session()
         self.sleep = sleep
+        self.network_calls = self.cache_hits = 0  # counters only; nothing about content is kept
+        self.network_seconds = 0.0
 
     def complete(self, system: str, user: str, json_schema: Optional[dict] = None) -> str:
         if json_schema is not None:  # JSON mode needs the word JSON in the prompt; give the schema too
@@ -81,6 +104,7 @@ class GroqClient:
             cache_file = self.cache_dir / f"{_key(self.model, system, user)}.json"
             if cache_file.is_file():
                 logger.info("LLM cache hit")
+                self.cache_hits += 1
                 return json.loads(cache_file.read_text(encoding="utf-8"))["content"]
 
         body = {
@@ -90,7 +114,12 @@ class GroqClient:
         }
         if json_schema is not None:
             body["response_format"] = {"type": "json_object"}
-        content = self._post(body)
+        t0 = time.perf_counter()
+        try:
+            content = self._post(body)
+        finally:
+            self.network_calls += 1
+            self.network_seconds += time.perf_counter() - t0
         if json_schema is not None:
             try:
                 json.loads(content)

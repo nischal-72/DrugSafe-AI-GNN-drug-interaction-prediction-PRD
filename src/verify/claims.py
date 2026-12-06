@@ -1,8 +1,9 @@
 """Claim schema and LLM claim decomposer (FR-B3)."""
 
 import json
-from typing import List, Literal, Optional, Sequence
+from typing import Dict, List, Literal, Optional, Sequence
 
+import pandas as pd
 from pydantic import BaseModel, ValidationError
 
 from src.interfaces.llm import LLMClient, LLMError
@@ -10,7 +11,7 @@ from src.verify.normalise import Normaliser
 
 ClaimType = Literal["interaction_present", "interaction_absent", "effect", "severity", "advice", "other"]
 Polarity = Literal["affirmed", "negated"]
-DrugStatus = Literal["resolved", "ambiguous", "unrecognised"]
+DrugStatus = Literal["resolved", "needs_confirmation", "ambiguous", "unrecognised"]
 OUT_OF_SCOPE_TYPES = ("advice", "other")
 
 
@@ -24,6 +25,7 @@ class Claim(BaseModel):
     drug_status: DrugStatus = "resolved"  # worst resolution status of the two drug names
     claim_type: ClaimType
     effect_category: Optional[str] = None
+    effect_label_id: Optional[int] = None  # one of the 86 reindexed labels, when the claim names one
     polarity: Polarity = "affirmed"
 
 
@@ -35,6 +37,7 @@ class RawClaim(BaseModel):
     victim: Optional[str] = None
     claim_type: ClaimType
     effect_category: Optional[str] = None
+    effect_label_id: Optional[int] = None
     polarity: Polarity = "affirmed"
 
 
@@ -52,16 +55,23 @@ Rules:
 - One relation per claim. Copy the claim wording from the answer into "text".
 - "precipitant" is the drug that acts (causes the change); "victim" is the drug that is affected.
   If the answer does not say which drug acts on which, put them in the order they are mentioned.
-- claim_type: interaction_present (the drugs interact), interaction_absent (the drugs do not
-  interact / no interaction), effect (a specific pharmacological effect), severity (how serious),
+- claim_type: interaction_present (the drugs interact, and NO effect or mechanism is named),
+  interaction_absent (the drugs do not interact / no interaction), effect (any named effect or
+  mechanism, e.g. "inhibits the enzyme that metabolizes X", "raises X levels"), severity (how serious),
   advice (dosing, timing, monitoring, what to do), other (anything else, e.g. lifestyle).
 - effect_category: required for effect claims, one of: {categories}; null otherwise.
 - polarity: "negated" if the claim denies the relation (e.g. "does not increase"), else "affirmed".
 Return {{"claims": [{{"text": ..., "precipitant": ..., "victim": ..., "claim_type": ...,
-"effect_category": ..., "polarity": ...}}]}}."""
+"effect_category": ..., "effect_label_id": ..., "polarity": ...}}]}}."""
+
+LABELS_PROMPT = """
+- effect_label_id: for effect claims, the id of the label below that states the claim's effect
+  (#Drug1 = precipitant, #Drug2 = victim; its category must equal effect_category), or null if no
+  label states it exactly. Labels (id | category | template):
+{labels}"""
 
 
-def decomposition_schema(categories: Sequence[str]) -> dict:
+def decomposition_schema(categories: Sequence[str], label_ids: Sequence[int] = ()) -> dict:
     claim = {
         "type": "object",
         "required": ["text", "claim_type", "polarity"],
@@ -71,31 +81,43 @@ def decomposition_schema(categories: Sequence[str]) -> dict:
             "victim": {"type": ["string", "null"]},
             "claim_type": {"enum": list(ClaimType.__args__)},
             "effect_category": {"enum": [*categories, None]},
+            "effect_label_id": {"enum": [*map(int, label_ids), None]},
             "polarity": {"enum": ["affirmed", "negated"]},
         },
     }
     return {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array", "items": claim}}}
 
 
-def _parse(content: str, categories: Sequence[str]) -> RawDecomposition:
+def _parse(content: str, categories: Sequence[str], label_cat: Dict[int, str]) -> RawDecomposition:
     raw = RawDecomposition.model_validate(json.loads(content))
     for c in raw.claims:
         if c.effect_category is not None and c.effect_category not in categories:
             raise ValueError(f"effect_category outside the allowed list: {c.effect_category}")
+        if c.effect_label_id is not None and label_cat.get(c.effect_label_id) != c.effect_category:
+            c.effect_label_id = None  # unknown id or another category: keep the category-level claim only
     return raw
 
 
-_RANK = {"resolved": 0, "ambiguous": 1, "unrecognised": 2}
+_RANK = {"resolved": 0, "needs_confirmation": 1, "ambiguous": 2, "unrecognised": 3}
 
 
-def decompose(answer: str, llm: LLMClient, normaliser: Normaliser, categories: Sequence[str]) -> Decomposition:
-    """LLM -> validated claims with resolved drug ids. One retry on invalid output, then degrade."""
+def decompose(answer: str, llm: LLMClient, normaliser: Normaliser, categories: Sequence[str],
+              labels: Optional[pd.DataFrame] = None) -> Decomposition:
+    """LLM -> validated claims with resolved drug ids. One retry on invalid output, then degrade.
+
+    `labels` (configs/effect_categories.csv) adds the 86 templates so the LLM can name effect_label_id.
+    """
     system = SYSTEM_PROMPT.format(categories=", ".join(categories))
-    schema = decomposition_schema(categories)
+    label_cat: Dict[int, str] = {}
+    if labels is not None:
+        label_cat = {int(r.label): r.effect_category for r in labels.itertuples()}
+        system += LABELS_PROMPT.format(labels="\n".join(
+            f"{int(r.label)} | {r.effect_category} | {r.template_text}" for r in labels.itertuples()))
+    schema = decomposition_schema(categories, sorted(label_cat))
     raw = None
     for _ in range(2):
         try:
-            raw = _parse(llm.complete(system, answer, json_schema=schema), categories)
+            raw = _parse(llm.complete(system, answer, json_schema=schema), categories, label_cat)
             break
         except LLMError:
             return Decomposition(claims=[], error="llm_unavailable")
@@ -120,6 +142,7 @@ def decompose(answer: str, llm: LLMClient, normaliser: Normaliser, categories: S
             precipitant_name=rc.precipitant or "", victim_name=rc.victim or "",
             drug_status=max(statuses, key=_RANK.get), claim_type=rc.claim_type,
             effect_category=rc.effect_category if rc.claim_type in ("effect", "severity") else None,
+            effect_label_id=rc.effect_label_id if rc.claim_type == "effect" else None,
             polarity=rc.polarity,
         ))
     return Decomposition(claims=claims)

@@ -43,6 +43,18 @@ OPPOSITES = {
 # (free fraction, not total serum level).
 NO_OPPOSITE_LABELS = {10, 42, 76}
 
+# precise=false: the category lumps labels that mean different things, so a record supports a claim only
+# when the claim names the same label (effect_label_id). Catch-all and heterogeneous categories:
+IMPRECISE_CATEGORIES = {
+    "other_effect", "other_toxicity", "therapeutic_efficacy_decreased", "therapeutic_efficacy_increased",
+    "metabolic_electrolyte_disturbance", "cardiotoxicity", "neuromuscular_neurotoxicity", "cns_depression",
+    "thrombosis_risk", "hypotension", "hypertension",
+    "cns_stimulation_serotonergic",  # stimulatory vs neuroexcitatory vs serotonergic
+    "adverse_effects_symmetric",  # catch-all "adverse effects"
+}
+# Labels of otherwise precise categories that describe another quantity (same reasons as NO_OPPOSITE_LABELS).
+IMPRECISE_LABELS = {10, 42, 76}
+
 
 def main(label_map: str = "data/processed/label_map.csv", out: str = "configs/effect_categories.csv") -> None:
     lm = pd.read_csv(label_map)
@@ -56,7 +68,9 @@ def main(label_map: str = "data/processed/label_map.csv", out: str = "configs/ef
     assert set(opp) <= set(CATEGORIES)
     lm["opposite_category"] = lm["effect_category"].map(opp)
     lm.loc[lm["label"].isin(NO_OPPOSITE_LABELS), "opposite_category"] = None
-    table = lm[["label", "effect_category", "direction", "opposite_category", "template_text"]].sort_values(
+    assert IMPRECISE_CATEGORIES <= set(CATEGORIES)
+    lm["precise"] = ~(lm["effect_category"].isin(IMPRECISE_CATEGORIES) | lm["label"].isin(IMPRECISE_LABELS))
+    table = lm[["label", "effect_category", "direction", "opposite_category", "precise", "template_text"]].sort_values(
         ["effect_category", "label"])
     table.to_csv(out, index=False)
     pd.set_option("display.width", 250)

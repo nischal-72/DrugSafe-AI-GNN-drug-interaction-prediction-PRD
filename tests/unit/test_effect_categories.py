@@ -42,3 +42,17 @@ def test_implication_rules_use_known_categories():
     assert rules and all(r.recorded_category in cats and r.claim_category in cats for r in rules)
     sym = set(CATEGORIES.loc[CATEGORIES["direction"] == "symmetric", "effect_category"])
     assert all((r.order == "either") == (r.claim_category in sym) for r in rules)  # only pair-level claims ignore order
+
+
+IMPRECISE = {"other_effect", "other_toxicity", "therapeutic_efficacy_decreased", "therapeutic_efficacy_increased",
+             "metabolic_electrolyte_disturbance", "cardiotoxicity", "neuromuscular_neurotoxicity", "cns_depression",
+             "thrombosis_risk", "hypotension", "hypertension"}
+
+
+def test_precise_column():
+    assert CATEGORIES["precise"].dtype == bool
+    imprecise = CATEGORIES[~CATEGORIES["precise"]]
+    assert IMPRECISE <= set(imprecise["effect_category"])
+    assert not CATEGORIES[CATEGORIES["effect_category"].isin(IMPRECISE)]["precise"].any()
+    assert {10, 42, 76} <= set(imprecise["label"])  # metabolites / protein binding inside serum categories
+    assert CATEGORIES.set_index("label").loc[[5, 52, 65, 46, 3, 72], "precise"].all()
