@@ -144,5 +144,11 @@ This document records architectural, data, and testing decisions made during the
 - **Decision:** Model seed index `0` writes `seed_<k>.json` (preserving backward compatibility with all existing 64 runs where `model_seed = 42 + k`), and `m >= 1` writes `seed_<k>_ms<m>.json`. `aggregate_results.py` and `compare_models.py` average model seeds within each `(model, strategy, split_seed)` partition before computing cross-partition statistics.
 - **Manifest Hash v2:** Added `compute_data_manifest_hash_v2` hashing the sorted manifest file list and per-file SHA-256 content hashes across `processed/`, `splits/`, and `graphs/`, stored alongside `data_manifest_hash`.
 
+### 22. Demo Predictor Selection, Reduced A3b Scope, Mixed Hardware & Hash Resolution
+- **Demo Predictor (`gnn_siamese`):** `gnn_siamese` is selected as the demo predictor. `gnn_coattn` is ~7× slower per epoch on CPU (~33.6s vs ~4.5s in local smoke runs) and yields only `+0.0130` macro-AUPRC on `cold_drug_s3` (`-0.0009` on `cold_drug_s2`); co-attention remains in the write-up as an experimental comparison.
+- **Reduced A3b Scope:** `gnn_coattn` on `random` and `cold_pair_s1`, the ablation matrix, and `cold_drug_s2` extra model seeds (`ms=1,2`) were skipped due to compute/time constraints.
+- **Mixed Hardware Provenance:** Runs were executed across Google Colab T4s (baselines, `gnn_coattn` stages 1–3, and `gnn_siamese` `ms=1,2` noise study across two Colab accounts) and an RTX 4050 Laptop GPU (`gnn_siamese` 16 split-seed runs), as detailed in `docs/results/README.md`.
+- **Hash Discrepancy Resolved:** All 64 baseline/siamese result JSONs (and all 30 A3b JSONs) store `data_manifest_hash = 9f52d4e2b594f788`, which matches `compute_data_manifest_hash("data")` locally. The earlier `9268b72b8a2f13eb` value came from a different computation in the import checker and is invalid.
+
 
 

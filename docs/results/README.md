@@ -2,18 +2,15 @@
 
 These summary files (`baselines_summary.md` and `baselines_summary.csv`) record the full Milestone A2 baseline evaluation matrix executed on Google Colab (Tesla T4 GPU, `device=cuda`).
 
-- **Scope:** 48 baseline runs (3 models: `majority`, `morgan_xgb`, `deepddi_style` × 4 split strategies: `random`, `cold_pair_s1`, `cold_drug_s2`, `cold_drug_s3`, with 3 / 3 / 5 / 5 split seeds respectively), plus 16 `gnn_siamese` runs (same strategies and seeds).
-- **Git Commit (baselines):** `c59819ebb75ae06822aa2ef482293d5c184ecc41`
-- **GNN runs provenance:**
-  - Machine: laptop, NVIDIA GeForce RTX 4050 Laptop GPU, VRAM 6141 MiB, driver 572.40, CUDA 12.8, CPU Intel Core 5 210H (8 cores / 12 logical), 16 GB RAM.
-  - OS: Windows 11 Home Single Language 26300.
-  - Toolkit: PyTorch 2.6.0+cu124, other dependencies as in `requirements.txt`.
-  - Git commit from the result files: `eaa81b2be9e2ccac46666030be840edeacdf60b7`.
-  - Zip SHA-256: `0efac3a282f7524772b6216d3d99ddb2e1aac95e4aa6a44fccb2cac05854d456`.
-  - Import date: 2026-11-29.
-- **is_tuned meaning:** `is_tuned=True` indicates that the run used a saved tuning config (see `src/eval/runner.py:177`). Tuning was performed only on seed 0 of each strategy; the other seeds inherit the selected configuration, which explains the 3-5x longer runtimes for seed 0. For every strategy, the stored `config` of all seeds is identical and equals the selected config in `results/tuning/gnn_siamese_<strategy>.json`.
-- **data_manifest_hash:** All 64 result JSONs store the same hash, `9f52d4e2b594f788`. Running `compute_data_manifest_hash("data")` (`src/eval/runner.py`) on the local data returns the same value. The function hashes only the names and byte sizes of `data/processed/*.parquet` (`drugs.parquet` 121075 bytes, `pairs.parquet` 2376627 bytes). An earlier reported local value of `9268b72b8a2f13eb` came from a different computation in the import checker and is not valid. Data identity is additionally established by `scripts/verify_data.py` (1802 files, including all 1684 graphs) and by the SHA-256 values of the pair and split files, which match the A1.4 record.
-- **Baselines provenance:** Google Colab Tesla T4, device `cuda`, different library versions and commit from the GNN runs. The `± std` values in the summary tables are the standard deviation across split seeds.
+- **Scope:** 48 baseline runs (3 models: `majority`, `morgan_xgb`, `deepddi_style` × 4 split strategies: `random`, `cold_pair_s1`, `cold_drug_s2`, `cold_drug_s3`, with 3 / 3 / 5 / 5 split seeds respectively), 26 `gnn_siamese` runs (16 split-seed runs with `ms=0` + 10 `cold_drug_s3` runs with `ms=1,2`), and 20 `gnn_coattn` runs (`cold_drug_s2` 5 runs `ms=0` + `cold_drug_s3` 15 runs `ms=0,1,2`), total **94** runs. Co-attention on `random` and `cold_pair_s1`, and the ablations, were NOT run. Baselines have a single training seed (`ms=0`).
+- **Provenance by run group:**
+  - **Baselines (`majority`, `morgan_xgb`, `deepddi_style`):** Google Colab Tesla T4 (`device=cuda`, Linux, `torch 2.14.1+cu130`, Python `3.13.16`). `majority` and seed 0 / `random` runs of `morgan_xgb` were recorded at commit `c59819ebb75ae06822aa2ef482293d5c184ecc41` (`rdkit 2026.09.1`); the remaining `morgan_xgb` and all `deepddi_style` runs were recorded at commit `2db9e34b4b41814216cfe6cd05ebf01eddcd634d` (`rdkit 2026.09.2`, `torch_geometric 2.8.1`). All store `data_manifest_hash=9f52d4e2b594f788`.
+  - **`gnn_siamese` split-seed runs (16 runs, `ms=0`):** RTX 4050 Laptop GPU (Windows 11, `device=cuda`, `torch 2.6.0+cu124`, `torch_geometric 2.8.1`, `rdkit 2026.09.1`, Python `3.11.17`), commit `eaa81b2be9e2ccac46666030be840edeacdf60b7`, zip SHA-256 `0efac3a282f7524772b6216d3d99ddb2e1aac95e4aa6a44fccb2cac05854d456`, `data_manifest_hash=9f52d4e2b594f788`.
+  - **`gnn_coattn` Stage 1 (`cold_drug_s3`, 5 runs, `ms=0`) & Stage 3 noise study (`cold_drug_s3`, 10 `gnn_siamese` + 10 `gnn_coattn` runs with `ms=1,2`):** Google Colab Tesla T4 (Account 1, `device=cuda`, Linux, `torch 2.14.1+cu130`, `torch_geometric 2.8.1`, `rdkit 2026.09.1`, Python `3.13.16`), commit `ae6604f8e7ad75489c9d9e05838cb6a6192cc9b3`, `data_manifest_hash=9f52d4e2b594f788`, `data_manifest_hash_v2=18bc356a071b655f`.
+  - **`gnn_coattn` Stage 2 (`cold_drug_s2`, 5 runs, `ms=0`):** Google Colab Tesla T4 (Account 2, same software stack, commit `ae6604f8e7ad75489c9d9e05838cb6a6192cc9b3`, `data_manifest_hash=9f52d4e2b594f788`, `data_manifest_hash_v2=18bc356a071b655f`).
+- **is_tuned meaning:** `is_tuned=True` indicates that the run used a saved tuning config (see `src/eval/runner.py`). Tuning was performed only on seed 0 (`ms=0`) of each strategy; the other seeds inherit the selected configuration.
+- **data_manifest_hash:** All 94 result JSONs store `9f52d4e2b594f788`, matching `compute_data_manifest_hash("data")`. The 30 A3b JSONs also store `data_manifest_hash_v2=18bc356a071b655f`.
+- **Error bars:** `± std` values in `baselines_summary.*` and `model_comparison.md` are computed across split partitions after first averaging model seeds within each partition.
 
 ## A3b runs
 
