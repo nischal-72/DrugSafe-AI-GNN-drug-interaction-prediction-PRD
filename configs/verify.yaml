@@ -1,0 +1,7 @@
+# BC-1 verification settings (see docs/DECISIONS.md #28-#31).
+# predictor: "demo" for the app (trained on all pairs); "eval" for ANY evaluation.
+predictor: demo
+# Calibrated category probability at or above which the GNN "asserts" the claimed interaction.
+tau_high: 0.5
+# rapidfuzz ratio (0-100) for fuzzy drug-name matching.
+fuzzy_threshold: 88

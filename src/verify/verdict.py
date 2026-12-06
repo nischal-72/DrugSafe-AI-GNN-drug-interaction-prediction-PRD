@@ -1,0 +1,201 @@
+"""Verdict engine (FR-B7, PRD 8.4) and safety summary (FR-B9).
+
+`decide` is a pure function of (claim, record evidence, GNN evidence, tau_high). Verdicts come from
+records; the GNN can only add an UNVERIFIABLE tag or a conflict note, never SUPPORTED/CONTRADICTED.
+"""
+
+import re
+from dataclasses import dataclass
+from typing import Iterable, List, Literal, Optional, Sequence
+
+from pydantic import BaseModel
+
+from src.verify.claims import OUT_OF_SCOPE_TYPES, Claim
+from src.verify.evidence import GNNEvidence, GNNEvidenceSource, Record, RecordStore
+
+Verdict = Literal["SUPPORTED", "CONTRADICTED", "UNVERIFIABLE"]
+DEFAULT_TAU_HIGH = 0.5  # justified from the eval reliability table, DECISIONS #30
+
+
+class EvidenceItem(BaseModel):
+    source: Literal["record", "gnn"]
+    source_id: str
+    text: str
+    label: Optional[int] = None
+    effect_category: Optional[str] = None
+    probability: Optional[float] = None
+    order: Optional[Literal["forward", "reverse"]] = None
+
+
+class VerdictResult(BaseModel):
+    claim_id: str
+    verdict: Verdict
+    reason_code: str
+    tags: List[str] = []
+    evidence: List[EvidenceItem] = []
+
+
+def _record_items(records: Iterable[Record]) -> List[EvidenceItem]:
+    return [EvidenceItem(source="record", source_id=r.source_id, text=r.text, label=r.label,
+                         effect_category=r.effect_category) for r in records]
+
+
+def _gnn_items(gnn: Optional[GNNEvidence], category: Optional[str]) -> List[EvidenceItem]:
+    if gnn is None:
+        return []
+    items = []
+    for order, o in (("forward", gnn.forward), ("reverse", gnn.reverse)):
+        for lbl, p, text in o.top:
+            items.append(EvidenceItem(source="gnn", source_id=f"{gnn.source_id}:{order}", text=text, label=lbl,
+                                      probability=p, order=order))
+        if category is not None:
+            items.append(EvidenceItem(source="gnn", source_id=f"{gnn.source_id}:{order}",
+                                      text=f"Model probability of {category} ({order} order)",
+                                      effect_category=category, probability=o.category_probs.get(category, 0.0),
+                                      order=order))
+    return items
+
+
+def _no_record(claim_id: str, gnn: Optional[GNNEvidence], score_fwd: float, score_rev: float, tau: float,
+               category: Optional[str], extra_tags: Sequence[str] = ()) -> VerdictResult:
+    """PRD rows 3 and 4: no matching record -> always UNVERIFIABLE."""
+    tags = list(extra_tags)
+    if gnn is None:
+        reason = "no_evidence"
+    elif max(score_fwd, score_rev) >= tau:
+        reason = "no_evidence"
+        tags.append("model_predicted_unconfirmed")
+        if score_fwd < tau:
+            tags.append("model_reverse_order_only")
+    else:
+        reason = "low_model_confidence"
+    return VerdictResult(claim_id=claim_id, verdict="UNVERIFIABLE", reason_code=reason, tags=tags,
+                         evidence=_gnn_items(gnn, category))
+
+
+def decide(claim: Claim, forward: Sequence[Record], reverse: Sequence[Record], gnn: Optional[GNNEvidence],
+           tau_high: float = DEFAULT_TAU_HIGH, categories: Optional[Sequence[str]] = None) -> VerdictResult:
+    """forward = records with the claim's precipitant as #Drug1; reverse = victim as #Drug1."""
+    cid = claim.id
+
+    def unverifiable(reason: str, tags: Sequence[str] = (), evidence: Sequence[EvidenceItem] = ()) -> VerdictResult:
+        return VerdictResult(claim_id=cid, verdict="UNVERIFIABLE", reason_code=reason, tags=list(tags),
+                             evidence=list(evidence))
+
+    if claim.claim_type in OUT_OF_SCOPE_TYPES:
+        return unverifiable("out_of_scope")
+    if claim.drug_status == "unrecognised":
+        return unverifiable("unrecognised_drug")
+    if claim.drug_status == "ambiguous" or not claim.precipitant_id or not claim.victim_id:
+        return unverifiable("ambiguous_claim")
+
+    records = [*forward, *reverse]
+    gf = gnn.forward.confidence if gnn else 0.0
+    gr = gnn.reverse.confidence if gnn else 0.0
+
+    if claim.claim_type == "severity":  # the benchmark records no severity
+        return unverifiable("no_evidence", ["severity_not_recorded"], _record_items(records) + _gnn_items(gnn, None))
+
+    absent = (claim.claim_type == "interaction_absent") != (claim.polarity == "negated")
+    if claim.claim_type in ("interaction_present", "interaction_absent"):
+        if absent:
+            if records:
+                return VerdictResult(claim_id=cid, verdict="CONTRADICTED", reason_code="record_contradicts",
+                                     tags=["interaction_recorded"], evidence=_record_items(records))
+            return _no_record(cid, gnn, gf, gr, tau_high, None, ["absence_not_provable"])
+        if records:
+            return VerdictResult(claim_id=cid, verdict="SUPPORTED", reason_code="record_confirms",
+                                 evidence=_record_items(records))
+        return _no_record(cid, gnn, gf, gr, tau_high, None)
+
+    # effect claims
+    cat = claim.effect_category
+    if not cat or (categories is not None and cat not in categories):
+        return unverifiable("ambiguous_claim", ["no_effect_category"])
+    match = [r for r in forward if r.effect_category == cat] + \
+            [r for r in reverse if r.effect_category == cat and r.symmetric]
+    reversed_dir = [r for r in reverse if r.effect_category == cat and not r.symmetric]
+    pf = gnn.forward.category_probs.get(cat, 0.0) if gnn else 0.0
+    pr = gnn.reverse.category_probs.get(cat, 0.0) if gnn else 0.0
+
+    if claim.polarity == "negated":
+        if match:
+            return VerdictResult(claim_id=cid, verdict="CONTRADICTED", reason_code="record_contradicts",
+                                 tags=["recorded_effect_denied"], evidence=_record_items(match))
+        if records:  # other effects recorded: says nothing explicit about this one
+            return unverifiable("no_evidence", ["negation_not_provable"], _record_items(records))
+        return _no_record(cid, gnn, pf, pr, tau_high, cat, ["negation_not_provable"])
+
+    if match:
+        return VerdictResult(claim_id=cid, verdict="SUPPORTED", reason_code="record_confirms",
+                             evidence=_record_items(match))
+    if records:
+        tags = ["direction_reversed"] if reversed_dir else ["different_effect"]
+        if gnn is not None and pf >= tau_high:
+            tags.append("conflict_gnn_agrees_with_claim")
+        return VerdictResult(claim_id=cid, verdict="CONTRADICTED", reason_code="record_contradicts", tags=tags,
+                             evidence=_record_items(reversed_dir or records) + _gnn_items(gnn, cat))
+    return _no_record(cid, gnn, pf, pr, tau_high, cat)
+
+
+def verify_claims(claims: Sequence[Claim], store: RecordStore, gnn_source: Optional[GNNEvidenceSource],
+                  tau_high: float = DEFAULT_TAU_HIGH) -> List[VerdictResult]:
+    """Gather evidence per claim and apply `decide`."""
+    cats = list(store.categories["effect_category"].unique())
+    out = []
+    for c in claims:
+        fwd, rev, gnn = [], [], None
+        if c.precipitant_id and c.victim_id and c.drug_status == "resolved":
+            fwd, rev = store.records_for_pair(c.precipitant_id, c.victim_id)
+            if gnn_source is not None and c.claim_type not in OUT_OF_SCOPE_TYPES:
+                gnn = gnn_source.get(c.precipitant_id, c.victim_id)
+        out.append(decide(c, fwd, rev, gnn, tau_high, cats))
+    return out
+
+
+# ---- Safety summary (FR-B9): approved templates only ----
+CAUTION_RECORD = ("Caution: {a} and {b} have a recorded interaction in the reference data. "
+                  "Please consult a pharmacist or doctor before taking them together.")
+CAUTION_MODEL = ("Caution: the model predicts a possible interaction between {a} and {b}, which is not "
+                 "confirmed in the reference data. Please consult a pharmacist or doctor before taking them together.")
+NONE_FOUND = "No interaction found in the available sources; this is not proof of safety."
+COUNTS = "Claims checked: {s} supported, {c} contradicted, {u} unverifiable."
+APPROVED_TEMPLATES = (CAUTION_RECORD, CAUTION_MODEL, NONE_FOUND, COUNTS)
+
+
+@dataclass
+class PairFinding:
+    a_name: str
+    b_name: str
+    record_found: bool
+    model_predicted: bool  # GNN confidence >= tau_high in either order
+
+
+def pair_finding(a: str, b: str, store: RecordStore, gnn_source: Optional[GNNEvidenceSource],
+                 tau_high: float = DEFAULT_TAU_HIGH) -> PairFinding:
+    fwd, rev = store.records_for_pair(a, b)
+    gnn = gnn_source.get(a, b) if gnn_source is not None else None
+    predicted = gnn is not None and max(gnn.forward.confidence, gnn.reverse.confidence) >= tau_high
+    return PairFinding(store.name(a), store.name(b), bool(fwd or rev), predicted)
+
+
+def summarise(findings: Sequence[PairFinding], results: Sequence[VerdictResult] = ()) -> str:
+    """Never states that a combination is safe."""
+    lines = []
+    for f in findings:
+        if f.record_found:
+            lines.append(CAUTION_RECORD.format(a=f.a_name, b=f.b_name))
+        elif f.model_predicted:
+            lines.append(CAUTION_MODEL.format(a=f.a_name, b=f.b_name))
+    if not lines:
+        lines.append(NONE_FOUND)
+    if results:
+        n = {v: sum(r.verdict == v for r in results) for v in ("SUPPORTED", "CONTRADICTED", "UNVERIFIABLE")}
+        lines.append(COUNTS.format(s=n["SUPPORTED"], c=n["CONTRADICTED"], u=n["UNVERIFIABLE"]))
+    return "\n".join(lines)
+
+
+def template_pattern(template: str) -> "re.Pattern[str]":
+    """Regex that matches exactly the lines a template can produce (for tests and audits)."""
+    parts = re.split(r"\{[a-z]+\}", template)
+    return re.compile("^" + ".+?".join(re.escape(p) for p in parts) + "$")

@@ -1,0 +1,53 @@
+"""BC-1: write configs/effect_categories.csv from data/processed/label_map.csv and print it for review.
+
+Each of the 86 reindexed labels gets exactly one effect category; direction comes from the label
+(`symmetric` for the 7 symmetric classes, otherwise `precipitant->victim`, i.e. #Drug1 acts on #Drug2).
+"""
+
+import pandas as pd
+
+CATEGORIES = {
+    "metabolism_decreased": [46],
+    "metabolism_increased": [3],
+    "serum_concentration_increased": [72, 71, 17, 61, 76, 42],
+    "serum_concentration_decreased": [74, 64, 66, 2, 12, 10],
+    "therapeutic_efficacy_increased": [7, 68, 33, 35, 37],
+    "therapeutic_efficacy_decreased": [69, 44, 13, 16, 28, 36, 51, 4, 60, 75],
+    "bleeding_risk": [5, 52, 65],
+    "thrombosis_risk": [11, 25, 80],
+    "qtc_prolongation": [19, 32],
+    "cardiotoxicity": [14, 24, 53, 81, 84, 49],
+    "hypotension": [59, 29, 9, 55],
+    "hypertension": [70, 18, 83, 30],
+    "cns_depression": [15, 31, 39, 40, 78],
+    "cns_stimulation_serotonergic": [63, 26, 22],
+    "neuromuscular_neurotoxicity": [20, 21, 47, 34, 43, 6],
+    "metabolic_electrolyte_disturbance": [8, 77, 67, 82, 54, 23, 50, 41, 73],
+    "nephrotoxicity": [56],
+    "other_toxicity": [79, 62, 58, 27, 0, 85],
+    "adverse_effects_symmetric": [48],
+    "other_effect": [1, 38, 45, 57],
+}
+
+
+def main(label_map: str = "data/processed/label_map.csv", out: str = "configs/effect_categories.csv") -> None:
+    lm = pd.read_csv(label_map)
+    lm["label"] = lm["label_id"] - 1
+    cat_of = {lbl: c for c, labels in CATEGORIES.items() for lbl in labels}
+    flat = [lbl for labels in CATEGORIES.values() for lbl in labels]
+    assert sorted(flat) == list(range(86)), "every label must map to exactly one category"
+    lm["effect_category"] = lm["label"].map(cat_of)
+    lm["direction"] = lm["is_symmetric"].map({True: "symmetric", False: "precipitant->victim"})
+    table = lm[["label", "effect_category", "direction", "template_text"]].sort_values(["effect_category", "label"])
+    table.to_csv(out, index=False)
+    pd.set_option("display.width", 250)
+    pd.set_option("display.max_colwidth", 140)
+    for cat, g in table.groupby("effect_category", sort=False):
+        print(f"\n{cat} ({len(g)} labels)")
+        for r in g.itertuples():
+            print(f"  {r.label:2d} {r.direction:19s} {r.template_text}")
+    print(f"\n{table.effect_category.nunique()} categories, {len(table)} labels -> {out}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,127 @@
+"""LLM client tests with mocked HTTP (no network)."""
+
+import json
+
+import pytest
+import requests
+
+from src.interfaces.llm import GroqClient, LLMError, StubLLM
+
+
+class FakeResponse:
+    def __init__(self, status=200, content=None, headers=None, body=None):
+        self.status_code, self.headers = status, headers or {}
+        self._body = body if body is not None else {"choices": [{"message": {"content": content}}]}
+
+    def json(self):
+        return self._body
+
+
+class FakeSession:
+    def __init__(self, *outcomes):
+        self.outcomes, self.calls = list(outcomes), []
+
+    def post(self, url, json=None, headers=None, timeout=None):
+        self.calls.append(json)
+        out = self.outcomes.pop(0)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+
+def client(session, tmp_path, **kw):
+    sleeps = []
+    c = GroqClient(api_key="test-key", model="test-model", cache_dir=tmp_path / "llm",
+                   session=session, sleep=sleeps.append, **kw)
+    return c, sleeps
+
+
+def test_missing_env_is_a_clear_error(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    with pytest.raises(LLMError, match="GROQ_API_KEY and GROQ_MODEL"):
+        GroqClient()
+
+
+def test_env_configuration(monkeypatch, tmp_path):
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    monkeypatch.setenv("GROQ_MODEL", "m")
+    assert GroqClient(cache_dir=None).model == "m"
+
+
+def test_success_json_mode_and_request_shape(tmp_path):
+    s = FakeSession(FakeResponse(content='{"claims": []}'))
+    c, _ = client(s, tmp_path)
+    assert json.loads(c.complete("sys", "user", json_schema={"type": "object"})) == {"claims": []}
+    body = s.calls[0]
+    assert body["temperature"] == 0 and body["model"] == "test-model"
+    assert body["response_format"] == {"type": "json_object"}
+    assert "JSON schema" in body["messages"][0]["content"]
+
+
+def test_plain_text_mode_has_no_response_format(tmp_path):
+    s = FakeSession(FakeResponse(content="hello"))
+    c, _ = client(s, tmp_path)
+    assert c.complete("sys", "user") == "hello" and "response_format" not in s.calls[0]
+
+
+def test_invalid_json_raises_and_is_not_cached(tmp_path):
+    s = FakeSession(FakeResponse(content="not json"), FakeResponse(content='{"ok": 1}'))
+    c, _ = client(s, tmp_path)
+    with pytest.raises(LLMError, match="invalid JSON"):
+        c.complete("sys", "user", json_schema={})
+    assert c.complete("sys", "user", json_schema={}) == '{"ok": 1}'
+    assert len(s.calls) == 2
+
+
+def test_429_then_success_honours_retry_after(tmp_path):
+    s = FakeSession(FakeResponse(429, headers={"Retry-After": "7"}), FakeResponse(503),
+                    FakeResponse(content="ok"))
+    c, sleeps = client(s, tmp_path, backoff=0.5)
+    assert c.complete("s", "u") == "ok"
+    assert sleeps == [7.0, 1.0]  # Retry-After, then exponential backoff 0.5 * 2**1
+
+
+def test_retries_are_bounded(tmp_path):
+    s = FakeSession(*[FakeResponse(500) for _ in range(3)])
+    c, sleeps = client(s, tmp_path, max_retries=2)
+    with pytest.raises(LLMError, match="500 after 3 attempts"):
+        c.complete("s", "u")
+    assert len(s.calls) == 3 and len(sleeps) == 2
+
+
+def test_timeout_retries_then_fails(tmp_path):
+    s = FakeSession(requests.Timeout(), requests.Timeout())
+    c, _ = client(s, tmp_path, max_retries=1)
+    with pytest.raises(LLMError, match="Timeout"):
+        c.complete("s", "u")
+
+
+def test_non_retryable_4xx_and_bad_shape(tmp_path):
+    c, _ = client(FakeSession(FakeResponse(401)), tmp_path)
+    with pytest.raises(LLMError, match="401"):
+        c.complete("s", "u")
+    c, _ = client(FakeSession(FakeResponse(body={"unexpected": True})), tmp_path)
+    with pytest.raises(LLMError, match="shape"):
+        c.complete("s", "u2")
+
+
+def test_cache_hit_makes_no_http_call(tmp_path):
+    s = FakeSession(FakeResponse(content="cached answer"))
+    c, _ = client(s, tmp_path)
+    assert c.complete("s", "u") == "cached answer"
+    c2, _ = client(FakeSession(), tmp_path)  # no outcomes: any HTTP call would fail
+    assert c2.complete("s", "u") == "cached answer"
+    assert list((tmp_path / "llm").glob("*.json"))
+    assert "test-key" not in next((tmp_path / "llm").glob("*.json")).read_text()
+
+
+def test_stub_llm_replays_and_rejects_unknown(tmp_path):
+    stub = StubLLM({"q": ["bad", "good"], "r": "only"})
+    assert [stub.complete("", "q"), stub.complete("", "q"), stub.complete("", "q")] == ["bad", "good", "good"]
+    assert stub.complete("", "r") == "only"
+    with pytest.raises(LLMError):
+        stub.complete("", "unknown")
+    f = tmp_path / "rec.json"
+    f.write_text(json.dumps([{"input": "a", "llm_output": "{}"}]))
+    assert StubLLM.from_file(f).complete("", "a") == "{}"

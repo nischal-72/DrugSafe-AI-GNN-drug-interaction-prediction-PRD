@@ -1,0 +1,150 @@
+[
+  {
+    "input": "Ibuprofen can increase the bleeding risk of apixaban.",
+    "llm_output": "{\"claims\": [{\"text\": \"Ibuprofen can increase the bleeding risk of apixaban.\", \"precipitant\": \"ibuprofen\", \"victim\": \"apixaban\", \"claim_type\": \"effect\", \"effect_category\": \"bleeding_risk\", \"polarity\": \"affirmed\"}]}",
+    "expected": [
+      {
+        "claim_type": "effect",
+        "precipitant_id": "DB01050",
+        "victim_id": "DB06605",
+        "drug_status": "resolved",
+        "effect_category": "bleeding_risk",
+        "polarity": "affirmed"
+      }
+    ]
+  },
+  {
+    "input": "Advil and Eliquis do not interact.",
+    "llm_output": "{\"claims\": [{\"text\": \"Advil and Eliquis do not interact.\", \"precipitant\": \"Advil\", \"victim\": \"Eliquis\", \"claim_type\": \"interaction_absent\", \"effect_category\": null, \"polarity\": \"affirmed\"}]}",
+    "expected": [
+      {
+        "claim_type": "interaction_absent",
+        "precipitant_id": "DB01050",
+        "victim_id": "DB06605",
+        "drug_status": "resolved",
+        "effect_category": null,
+        "polarity": "affirmed"
+      }
+    ]
+  },
+  {
+    "input": "Fluconazole decreases the metabolism of warfarin.",
+    "llm_output": "{\"claims\": [{\"text\": \"Fluconazole decreases the metabolism of warfarin.\", \"precipitant\": \"fluconazole\", \"victim\": \"warfarin\", \"claim_type\": \"effect\", \"effect_category\": \"metabolism_decreased\", \"polarity\": \"affirmed\"}]}",
+    "expected": [
+      {
+        "claim_type": "effect",
+        "precipitant_id": "DB00196",
+        "victim_id": "DB00682",
+        "drug_status": "resolved",
+        "effect_category": "metabolism_decreased",
+        "polarity": "affirmed"
+      }
+    ]
+  },
+  {
+    "input": "Take aspirin with food.",
+    "llm_output": "{\"claims\": [{\"text\": \"Take aspirin with food.\", \"precipitant\": \"aspirin\", \"victim\": null, \"claim_type\": \"advice\", \"effect_category\": null, \"polarity\": \"affirmed\"}]}",
+    "expected": [
+      {
+        "claim_type": "advice",
+        "precipitant_id": "DB00945",
+        "victim_id": null,
+        "drug_status": "ambiguous",
+        "effect_category": null,
+        "polarity": "affirmed"
+      }
+    ]
+  },
+  {
+    "input": "Warfarin and aspirin interact, and the combination is serious.",
+    "llm_output": "{\"claims\": [{\"text\": \"Warfarin and aspirin interact.\", \"precipitant\": \"warfarin\", \"victim\": \"aspirin\", \"claim_type\": \"interaction_present\", \"effect_category\": null, \"polarity\": \"affirmed\"}, {\"text\": \"The combination is serious.\", \"precipitant\": \"warfarin\", \"victim\": \"aspirin\", \"claim_type\": \"severity\", \"effect_category\": null, \"polarity\": \"affirmed\"}]}",
+    "expected": [
+      {
+        "claim_type": "interaction_present",
+        "precipitant_id": "DB00682",
+        "victim_id": "DB00945",
+        "drug_status": "resolved",
+        "effect_category": null,
+        "polarity": "affirmed"
+      },
+      {
+        "claim_type": "severity",
+        "precipitant_id": "DB00682",
+        "victim_id": "DB00945",
+        "drug_status": "resolved",
+        "effect_category": null,
+        "polarity": "affirmed"
+      }
+    ]
+  },
+  {
+    "input": "Simvastatin does not increase the serum concentration of ibuprofen.",
+    "llm_output": "{\"claims\": [{\"text\": \"Simvastatin does not increase the serum concentration of ibuprofen.\", \"precipitant\": \"simvastatin\", \"victim\": \"ibuprofen\", \"claim_type\": \"effect\", \"effect_category\": \"serum_concentration_increased\", \"polarity\": \"negated\"}]}",
+    "expected": [
+      {
+        "claim_type": "effect",
+        "precipitant_id": "DB00641",
+        "victim_id": "DB01050",
+        "drug_status": "resolved",
+        "effect_category": "serum_concentration_increased",
+        "polarity": "negated"
+      }
+    ]
+  },
+  {
+    "input": "Xyzzyx increases the effect of warfarin.",
+    "llm_output": "{\"claims\": [{\"text\": \"Xyzzyx increases the effect of warfarin.\", \"precipitant\": \"Xyzzyx\", \"victim\": \"warfarin\", \"claim_type\": \"effect\", \"effect_category\": \"therapeutic_efficacy_increased\", \"polarity\": \"affirmed\"}]}",
+    "expected": [
+      {
+        "claim_type": "effect",
+        "precipitant_id": null,
+        "victim_id": "DB00682",
+        "drug_status": "unrecognised",
+        "effect_category": "therapeutic_efficacy_increased",
+        "polarity": "affirmed"
+      }
+    ]
+  },
+  {
+    "input": "Lithium may increase the sedative effect of warfarin.",
+    "llm_output": "{\"claims\": [{\"text\": \"Lithium may increase the sedative effect of warfarin.\", \"precipitant\": \"Lithium\", \"victim\": \"warfarin\", \"claim_type\": \"effect\", \"effect_category\": \"cns_depression\", \"polarity\": \"affirmed\"}]}",
+    "expected": [
+      {
+        "claim_type": "effect",
+        "precipitant_id": null,
+        "victim_id": "DB00682",
+        "drug_status": "ambiguous",
+        "effect_category": "cns_depression",
+        "polarity": "affirmed"
+      }
+    ]
+  },
+  {
+    "input": "COUMADIN interacts with ibuprofin.",
+    "llm_output": "{\"claims\": [{\"text\": \"COUMADIN interacts with ibuprofin.\", \"precipitant\": \"COUMADIN\", \"victim\": \"ibuprofin\", \"claim_type\": \"interaction_present\", \"effect_category\": null, \"polarity\": \"affirmed\"}]}",
+    "expected": [
+      {
+        "claim_type": "interaction_present",
+        "precipitant_id": "DB00682",
+        "victim_id": "DB01050",
+        "drug_status": "resolved",
+        "effect_category": null,
+        "polarity": "affirmed"
+      }
+    ]
+  },
+  {
+    "input": "Drink plenty of water while taking Eliquis.",
+    "llm_output": "{\"claims\": [{\"text\": \"Drink plenty of water while taking Eliquis.\", \"precipitant\": \"Eliquis\", \"victim\": null, \"claim_type\": \"other\", \"effect_category\": null, \"polarity\": \"affirmed\"}]}",
+    "expected": [
+      {
+        "claim_type": "other",
+        "precipitant_id": "DB06605",
+        "victim_id": null,
+        "drug_status": "ambiguous",
+        "effect_category": null,
+        "polarity": "affirmed"
+      }
+    ]
+  }
+]

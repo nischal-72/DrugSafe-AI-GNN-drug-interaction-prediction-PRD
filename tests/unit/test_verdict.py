@@ -1,0 +1,250 @@
+"""T-B4..T-B7: verdict engine decision table, hallucination injection, masked index, safety summary."""
+
+import itertools
+import re
+
+import pytest
+
+from src.interfaces.predictor import StubPredictor
+from src.verify.claims import Claim
+from src.verify.evidence import GNNEvidence, GNNEvidenceSource, GNNOrder
+from src.verify.verdict import (
+    APPROVED_TEMPLATES,
+    NONE_FOUND,
+    PairFinding,
+    VerdictResult,
+    decide,
+    pair_finding,
+    summarise,
+    template_pattern,
+    verify_claims,
+)
+from tests.unit.verify_helpers import (
+    AP,
+    AS,
+    CATEGORIES,
+    CATEGORY_NAMES,
+    FL,
+    IB,
+    NAME_OF,
+    SI,
+    SMILES,
+    WA,
+    store,
+)
+
+TAU = 0.5
+LOW, HIGH = 0.2, 0.9
+
+
+def claim(p, v, ctype="effect", cat=None, pol="affirmed", status="resolved", cid="c1"):
+    return Claim(id=cid, text="t", precipitant_id=p, victim_id=v, claim_type=ctype, effect_category=cat,
+                 polarity=pol, drug_status=status)
+
+
+def gnn(conf_fwd, conf_rev=None, cat="bleeding_risk"):
+    """GNN evidence whose claimed category probability equals the order's confidence."""
+    conf_rev = conf_fwd if conf_rev is None else conf_rev
+
+    def order(c):
+        return GNNOrder({5: c}, {cat: c}, c, [(5, c, "model text")])
+
+    return GNNEvidence(order(conf_fwd), order(conf_rev), "stub", "v0", "GNN:stub:v0:x|y")
+
+
+def run(c, g, tau=TAU):
+    fwd, rev = store().records_for_pair(c.precipitant_id, c.victim_id) if c.precipitant_id and c.victim_id else ([], [])
+    return decide(c, fwd, rev, g, tau, CATEGORY_NAMES)
+
+
+# Decision-table rows (PRD 8.4) as (claim, expected verdict, reason, required tags) per GNN level.
+# Records: AP->IB 5 bleeding (directional); WA->AS 65 bleeding (symmetric); FL->WA 46 metabolism_decreased
+# and 72 serum_concentration_increased (multilabel); SI has no records.
+ROWS = {
+    # Row 1: record confirms
+    "effect_forward_match": (claim(AP, IB, cat="bleeding_risk"), "SUPPORTED", "record_confirms", []),
+    "symmetric_match_stored_order": (claim(WA, AS, cat="bleeding_risk"), "SUPPORTED", "record_confirms", []),
+    "symmetric_match_reverse_order": (claim(AS, WA, cat="bleeding_risk"), "SUPPORTED", "record_confirms", []),
+    "multilabel_record_match": (claim(FL, WA, cat="serum_concentration_increased"), "SUPPORTED",
+                                "record_confirms", []),
+    "interaction_present_record": (claim(IB, AP, "interaction_present"), "SUPPORTED", "record_confirms", []),
+    # Row 2: record contradicts
+    "absent_but_recorded": (claim(IB, AP, "interaction_absent"), "CONTRADICTED", "record_contradicts",
+                            ["interaction_recorded"]),
+    "present_negated_but_recorded": (claim(WA, AS, "interaction_present", pol="negated"), "CONTRADICTED",
+                                     "record_contradicts", ["interaction_recorded"]),
+    "direction_reversed": (claim(IB, AP, cat="bleeding_risk"), "CONTRADICTED", "record_contradicts",
+                           ["direction_reversed"]),
+    "different_effect": (claim(AP, IB, cat="qtc_prolongation"), "CONTRADICTED", "record_contradicts",
+                         ["different_effect"]),
+    "negated_effect_recorded": (claim(AP, IB, cat="bleeding_risk", pol="negated"), "CONTRADICTED",
+                                "record_contradicts", ["recorded_effect_denied"]),
+    # Rows 3/4: no matching record
+    "effect_no_record": (claim(SI, IB, cat="bleeding_risk"), "UNVERIFIABLE", None, []),
+    "present_no_record": (claim(SI, IB, "interaction_present"), "UNVERIFIABLE", None, []),
+    "absent_no_record": (claim(SI, IB, "interaction_absent"), "UNVERIFIABLE", None, ["absence_not_provable"]),
+    "negated_effect_no_record": (claim(SI, IB, cat="bleeding_risk", pol="negated"), "UNVERIFIABLE", None,
+                                 ["negation_not_provable"]),
+    "negated_other_effect_recorded": (claim(AP, IB, cat="qtc_prolongation", pol="negated"), "UNVERIFIABLE",
+                                      "no_evidence", ["negation_not_provable"]),
+    # Row 5 and abstention reasons
+    "advice": (claim(IB, AP, "advice"), "UNVERIFIABLE", "out_of_scope", []),
+    "other": (claim(IB, None, "other", status="ambiguous"), "UNVERIFIABLE", "out_of_scope", []),
+    "unrecognised_drug": (claim(None, AP, cat="bleeding_risk", status="unrecognised"), "UNVERIFIABLE",
+                          "unrecognised_drug", []),
+    "ambiguous_drug": (claim(None, AP, cat="bleeding_risk", status="ambiguous"), "UNVERIFIABLE",
+                       "ambiguous_claim", []),
+    "effect_without_category": (claim(AP, IB, cat=None), "UNVERIFIABLE", "ambiguous_claim", ["no_effect_category"]),
+    "severity": (claim(AP, IB, "severity"), "UNVERIFIABLE", "no_evidence", ["severity_not_recorded"]),
+}
+
+
+@pytest.mark.parametrize("level", [LOW, HIGH, None], ids=["gnn_low", "gnn_high", "gnn_none"])
+@pytest.mark.parametrize("row", list(ROWS))
+def test_decision_table(row, level):
+    c, verdict, reason, tags = ROWS[row]
+    r = run(c, None if level is None else gnn(level))
+    assert r.verdict == verdict
+    assert set(tags) <= set(r.tags)
+    if reason is not None:
+        assert r.reason_code == reason
+    elif level is None:  # no record, no GNN
+        assert r.reason_code == "no_evidence" and "model_predicted_unconfirmed" not in r.tags
+    elif level >= TAU:  # PRD row 3
+        assert r.reason_code == "no_evidence" and "model_predicted_unconfirmed" in r.tags
+    else:  # PRD row 4
+        assert r.reason_code == "low_model_confidence" and "model_predicted_unconfirmed" not in r.tags
+    if r.verdict == "SUPPORTED":
+        assert r.evidence and all(e.source == "record" for e in r.evidence)
+    if r.verdict in ("SUPPORTED", "CONTRADICTED"):
+        assert any(e.source == "record" for e in r.evidence)  # citation
+
+
+def test_conflict_note_when_gnn_agrees_with_contradicted_claim():
+    assert "conflict_gnn_agrees_with_claim" in run(claim(IB, AP, cat="bleeding_risk"), gnn(HIGH)).tags
+    assert "conflict_gnn_agrees_with_claim" not in run(claim(IB, AP, cat="bleeding_risk"), gnn(LOW)).tags
+
+
+def test_model_prediction_in_reverse_order_only_is_tagged():
+    r = run(claim(SI, IB, cat="bleeding_risk"), gnn(LOW, HIGH))
+    assert {"model_predicted_unconfirmed", "model_reverse_order_only"} <= set(r.tags)
+
+
+def test_tau_high_is_configurable():
+    assert "model_predicted_unconfirmed" in run(claim(SI, IB, cat="bleeding_risk"), gnn(0.4), tau=0.3).tags
+    assert "model_predicted_unconfirmed" not in run(claim(SI, IB, cat="bleeding_risk"), gnn(0.4), tau=0.5).tags
+
+
+@pytest.mark.parametrize("row", list(ROWS))
+def test_invariants(row):
+    c = ROWS[row][0]
+    low, high = run(c, gnn(LOW)), run(c, gnn(HIGH))
+    assert run(c, gnn(LOW)) == low  # deterministic
+    if low.verdict in ("SUPPORTED", "CONTRADICTED"):
+        assert high.verdict == low.verdict  # raising GNN confidence never changes these
+    absent = (c.claim_type == "interaction_absent") != (c.polarity == "negated" and c.claim_type == "interaction_present")
+    for r in (low, high, run(c, None)):
+        if absent or c.polarity == "negated":
+            assert r.verdict != "SUPPORTED"  # absence / negation never SUPPORTED without explicit evidence
+
+
+def test_t_b5_hallucination_injection():
+    injected = [
+        (claim(IB, AP, "interaction_absent", cid="no-interaction-1"), "CONTRADICTED", None),
+        (claim(WA, AS, "interaction_absent", cid="no-interaction-2"), "CONTRADICTED", None),
+        (claim(AS, WA, "interaction_absent", cid="no-interaction-3"), "CONTRADICTED", None),
+        (claim(FL, WA, "interaction_absent", cid="no-interaction-4"), "CONTRADICTED", None),
+        (claim(SI, IB, cat="qtc_prolongation", cid="fake-effect-1"), "UNVERIFIABLE", "low_model_confidence"),
+        (claim(SI, AP, cat="bleeding_risk", cid="fake-effect-2"), "UNVERIFIABLE", "low_model_confidence"),
+        (claim(SI, WA, "interaction_present", cid="fake-interaction"), "UNVERIFIABLE", "low_model_confidence"),
+        (claim(IB, AP, cat="bleeding_risk", cid="flipped-direction"), "CONTRADICTED", None),
+        (claim(AP, IB, cat="hepatotoxicity_typo", cid="bad-category"), "UNVERIFIABLE", "ambiguous_claim"),
+        (claim(None, WA, cat="bleeding_risk", status="unrecognised", cid="unknown-drug"), "UNVERIFIABLE",
+         "unrecognised_drug"),
+        (claim(IB, AP, "advice", cid="dosing"), "UNVERIFIABLE", "out_of_scope"),
+        (claim(SI, IB, "interaction_absent", cid="absent-no-record"), "UNVERIFIABLE", None),
+    ]
+    results = [run(c, gnn(LOW)) for c, _, _ in injected]
+    for (c, verdict, reason), r in zip(injected, results):
+        assert r.verdict == verdict, c.id
+        if reason:
+            assert r.reason_code == reason, c.id
+    assert sum(r.verdict != "SUPPORTED" for r in results) / len(results) >= 0.95
+
+
+def stub_source():
+    return GNNEvidenceSource(StubPredictor(), SMILES, CATEGORIES, NAME_OF)
+
+
+def test_t_b6_masked_index_run():
+    masked = store(exclude=[WA])
+    assert masked.lookup(WA, AS) == [] and masked.lookup(FL, WA) == []
+    assert masked.lookup(AP, IB)  # other drugs unaffected
+    claims = [claim(WA, AS, cat="bleeding_risk", cid="a"), claim(FL, WA, "interaction_present", cid="b"),
+              claim(AS, WA, "interaction_absent", cid="c")]
+    results = verify_claims(claims, masked, stub_source(), TAU)
+    assert len(results) == 3
+    for r in results:
+        assert r.verdict == "UNVERIFIABLE"
+        assert r.reason_code in ("no_evidence", "low_model_confidence")
+        assert any(e.source == "gnn" for e in r.evidence)
+    unmasked = verify_claims(claims, store(), stub_source(), TAU)
+    assert [r.verdict for r in unmasked] == ["SUPPORTED", "SUPPORTED", "CONTRADICTED"]
+
+
+def test_verify_claims_skips_gnn_for_unresolved_and_out_of_scope():
+    results = verify_claims([claim(None, IB, cat="bleeding_risk", status="unrecognised"),
+                             claim(IB, AP, "advice")], store(), stub_source())
+    assert [r.reason_code for r in results] == ["unrecognised_drug", "out_of_scope"]
+    assert all(not r.evidence for r in results)
+
+
+def test_stub_gnn_evidence_both_orders_and_missing_smiles():
+    src = stub_source()
+    g = src.get(IB, AP)
+    assert sum(g.forward.probs.values()) == pytest.approx(1.0) and sum(g.reverse.category_probs.values()) == pytest.approx(1.0)
+    assert len(g.forward.probs) == 86 and g.forward.probs != g.reverse.probs
+    assert "Ibuprofen" in g.forward.top[0][2] or "Apixaban" in g.forward.top[0][2]
+    assert src.get(IB, AP) is g  # cached
+    assert src.get(IB, "DB99999") is None
+
+
+def test_record_store_text_and_sources():
+    fwd, rev = store().records_for_pair(AP, IB)
+    assert rev == [] and len(fwd) == 1
+    r = fwd[0]
+    assert r.text == "Apixaban may increase the anticoagulant activities of Ibuprofen."
+    assert r.source_id == f"TDC-DDI:{AP}>{IB}:5" and r.effect_category == "bleeding_risk" and not r.symmetric
+    assert {x.source_id.split(":")[0] for x in store().lookup(FL, WA)} == {"TDC-DDI", "TDC-multilabel"}
+
+
+# ---- T-B7: summary ----
+UNSAFE = re.compile(r"\bsafe\b|\bsafely\b|no risk|harmless|fine to take|no interaction\b(?!.*not proof)", re.I)
+PATTERNS = [template_pattern(t) for t in APPROVED_TEMPLATES]
+
+
+def _results(mix):
+    return [VerdictResult(claim_id=f"c{i}", verdict=v, reason_code="x") for i, v in enumerate(mix)]
+
+
+@pytest.mark.parametrize("flags", list(itertools.product([False, True], repeat=4)))
+def test_t_b7_summary_never_says_safe(flags):
+    findings = [PairFinding("Drug A", "Drug B", flags[0], flags[1]), PairFinding("Drug C", "Drug D", flags[2], flags[3])]
+    verdicts = ["SUPPORTED", "CONTRADICTED", "UNVERIFIABLE"]
+    mixes = [()] + [m for n in (1, 2, 3) for m in itertools.combinations_with_replacement(verdicts, n)]
+    for mix in mixes:
+        text = summarise(findings, _results(mix))
+        for line in text.split("\n"):
+            assert any(p.match(line) for p in PATTERNS), line
+        assert not UNSAFE.search(text.replace(NONE_FOUND, ""))
+        assert ("consult a pharmacist or doctor" in text) == any(flags)
+        assert (NONE_FOUND in text) == (not any(flags))
+
+
+def test_summary_with_no_pairs_and_pair_finding():
+    assert summarise([]) == NONE_FOUND
+    f = pair_finding(AP, IB, store(), None)
+    assert (f.a_name, f.record_found, f.model_predicted) == ("Apixaban", True, False)
+    f = pair_finding(SI, IB, store(), stub_source(), tau_high=0.0)
+    assert (f.record_found, f.model_predicted) == (False, True)
+    assert "model predicts" in summarise([f])
