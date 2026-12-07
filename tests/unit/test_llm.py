@@ -171,3 +171,17 @@ def test_load_env_sets_missing_variables_only(tmp_path, monkeypatch):
         os.environ.pop("DS_TEST_A", None)
         os.environ.pop("DS_TEST_EMPTY", None)
     assert load_env(tmp_path / "missing.env") == []
+
+
+def test_400_moves_to_the_next_model_and_fails_only_when_all_reject(tmp_path):
+    s = FakeSession(FakeResponse(400), FakeResponse(content='{"ok": 1}'))
+    c, sleeps = client(s, tmp_path, fallback_models=["model-b"])
+    assert c.complete("s", "u", json_schema={}) == '{"ok": 1}' and c.last_model == "model-b" and sleeps == []
+    s = FakeSession(FakeResponse(429), FakeResponse(422), FakeResponse(400))  # a then b in round 1, a again in 2
+    c, sleeps = client(s, tmp_path, fallback_models=["model-b"])
+    with pytest.raises(LLMError, match="every model"):
+        c.complete("s", "u2")
+    assert [b["model"] for b in s.calls] == ["test-model", "model-b", "test-model"] and len(sleeps) == 1
+    c, _ = client(FakeSession(FakeResponse(400)), tmp_path)  # a single model: 400 is final, as before
+    with pytest.raises(LLMError, match="LLM HTTP 400$"):
+        c.complete("s", "u3")

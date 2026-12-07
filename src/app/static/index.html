@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DrugSafe AI: check a medication answer</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <h1>DrugSafe AI</h1>
+    <p class="tagline">Ask about taking two or more medicines together. Every statement in the answer is checked against reference data.</p>
+  </header>
+
+  <aside id="disclaimer" class="disclaimer" role="note">
+    DrugSafe AI is a student research prototype, not medical advice. It can be wrong or incomplete, and the absence of a warning never means a combination is safe. Always ask a pharmacist or doctor before combining medicines.
+  </aside>
+
+  <main>
+    <form id="ask-form" class="card" novalidate>
+      <label for="question" class="field-label">Your question</label>
+      <textarea id="question" name="question" rows="3" maxlength="1000" required
+                placeholder="e.g. Can I take Eliquis with Advil?"></textarea>
+
+      <div class="examples" id="examples" aria-label="Example questions">
+        <span class="examples-label">Try:</span>
+        <button type="button" class="example">Can I take Eliquis with Advil?</button>
+        <button type="button" class="example">Does fluconazole affect warfarin?</button>
+        <button type="button" class="example">Is it okay to take simvastatin and clarithromycin together?</button>
+        <button type="button" class="example">Can I take ibuprofin with warfarin?</button>
+        <button type="button" class="example">Can I take sertraline with tramadol?</button>
+        <button type="button" class="example">Does omeprazole interact with clopidogrel?</button>
+      </div>
+
+      <label class="toggle">
+        <input type="checkbox" id="paste-toggle">
+        <span>Check an answer someone gave me</span>
+      </label>
+      <div id="paste-box" hidden>
+        <label for="answer-text" class="field-label">The answer to check</label>
+        <textarea id="answer-text" name="answer_text" rows="4" maxlength="4000"
+                  placeholder="Paste the answer from a chatbot, forum or website"></textarea>
+      </div>
+
+      <button type="submit" id="submit" class="primary">Check</button>
+    </form>
+
+    <div id="status" class="status" role="status" aria-live="polite" hidden></div>
+
+    <section id="confirm" class="card" hidden aria-labelledby="confirm-title">
+      <h2 id="confirm-title">Please confirm the drug names</h2>
+      <div id="confirm-list"></div>
+    </section>
+
+    <section id="results" hidden aria-labelledby="results-title">
+      <h2 id="results-title" class="visually-hidden">Results</h2>
+
+      <div id="summary" class="card summary"></div>
+      <ul id="notes" class="notes"></ul>
+
+      <div class="card">
+        <div class="answer-head">
+          <h3>Checked answer</h3>
+          <label class="toggle small">
+            <input type="checkbox" id="raw-toggle">
+            <span>Show the raw, unverified answer beside it</span>
+          </label>
+        </div>
+        <div id="answer-views" class="answer-views">
+          <div id="verified-view">
+            <p id="answer-source" class="muted"></p>
+            <ol id="claims" class="claims"></ol>
+          </div>
+          <div id="raw-view" class="raw-view" hidden>
+            <h4>Raw answer (not verified)</h4>
+            <p id="raw-answer"></p>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="gnn-card">
+        <h3>Model prediction</h3>
+        <p class="muted" id="gnn-label"></p>
+        <div id="gnn"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p id="footer-disclaimer">Not medical advice. A missing warning is not proof of safety.</p>
+  </footer>
+</body>
+</html>

@@ -8,7 +8,7 @@ claims_checked=False, never as a checked answer.
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
-from typing import List, Literal, Optional, Union
+from typing import Dict, List, Literal, Optional, Union
 
 import pandas as pd
 from pydantic import BaseModel
@@ -51,6 +51,7 @@ class DrugMention(BaseModel):
     drug_id: Optional[str] = None
     name: Optional[str] = None
     candidates: List[str] = []  # "Name (DBxxxxx)"
+    candidate_ids: List[str] = []
     score: float = 0.0
 
 
@@ -100,18 +101,27 @@ def _grounding(pairs, store: RecordStore) -> str:
 
 
 def check(question: str, ground_answer: bool = False, predictor: str = "demo",
-          resources: Optional[Resources] = None) -> CheckResult:
-    """ground_answer=True (app default) gives the LLM the record text; False verifies a plain chatbot answer."""
+          resources: Optional[Resources] = None, answer_text: Optional[str] = None,
+          drug_overrides: Optional[Dict[str, str]] = None) -> CheckResult:
+    """ground_answer=True (app default) gives the LLM the record text; False verifies a plain chatbot answer.
+
+    answer_text: verify this (pasted) answer instead of generating one. drug_overrides: mention text ->
+    DrugBank id the user confirmed (case-insensitive); the caller checks the ids exist.
+    """
     res = resources or load_resources(predictor)
     out = CheckResult(status="ok", question=question)
+    overrides = {k.strip().casefold(): v for k, v in (drug_overrides or {}).items()}
 
     seen = {}
     for m in res.normaliser.find_mentions(question):
+        if m.text.strip().casefold() in overrides:  # the user confirmed this mention
+            m.drug_id, m.status = overrides[m.text.strip().casefold()], "resolved"
         key = m.drug_id or f"?{m.text.casefold()}"
         if key not in seen:
             seen[key] = DrugMention(text=m.text, status=m.status, drug_id=m.drug_id, score=m.score,
                                     name=res.store.name(m.drug_id) if m.drug_id else None,
-                                    candidates=[f"{res.store.name(c)} ({c})" for c in m.candidates])
+                                    candidates=[f"{res.store.name(c)} ({c})" for c in m.candidates],
+                                    candidate_ids=list(m.candidates))
     out.drugs = list(seen.values())
     if any(d.status != "resolved" for d in out.drugs):
         out.status = "needs_confirmation"
@@ -131,10 +141,11 @@ def check(question: str, ground_answer: bool = False, predictor: str = "demo",
     out.findings = [f.__dict__ for f in findings]
 
     system = ANSWER_SYSTEM + (_grounding(pairs, res.store) if ground_answer else "")
+    out.answer = answer_text or None  # a pasted answer is shown even if the LLM is down (it stays unverified)
     try:
         if res.llm is None:
             raise LLMError("no LLM configured")
-        out.answer = res.llm.complete(system, question)
+        out.answer = answer_text if answer_text else res.llm.complete(system, question)
     except LLMError:
         out.error = "llm_unavailable"
         out.notes.append("The answer service is unavailable; showing the reference-data check only.")

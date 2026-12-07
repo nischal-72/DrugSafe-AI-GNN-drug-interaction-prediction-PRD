@@ -1,6 +1,7 @@
 """Claim schema and LLM claim decomposer (FR-B3)."""
 
 import json
+import re
 from typing import Dict, List, Literal, Optional, Sequence
 
 import pandas as pd
@@ -101,6 +102,19 @@ def _parse(content: str, categories: Sequence[str], label_cat: Dict[int, str]) -
 _RANK = {"resolved": 0, "needs_confirmation": 1, "ambiguous": 2, "unrecognised": 3}
 
 
+def resolve_name(normaliser: Normaliser, name: str):
+    """Exact lookup; for "Brand (generic)" names the LLM writes, the parts must resolve to one drug."""
+    m = normaliser.resolve(name)
+    if m.status == "resolved" or "(" not in name:
+        return m
+    parts = [p.strip() for p in re.split(r"[()]", name) if p.strip()]
+    hits = [normaliser.resolve(p) for p in parts]
+    ids = {h.drug_id for h in hits if h.status == "resolved"}
+    if len(ids) == 1 and all(h.status in ("resolved", "unrecognised") for h in hits):
+        return next(h for h in hits if h.status == "resolved")
+    return m
+
+
 def decompose(answer: str, llm: LLMClient, normaliser: Normaliser, categories: Sequence[str],
               labels: Optional[pd.DataFrame] = None) -> Decomposition:
     """LLM -> validated claims with resolved drug ids. One retry on invalid output, then degrade.
@@ -134,7 +148,7 @@ def decompose(answer: str, llm: LLMClient, normaliser: Normaliser, categories: S
                 ids.append(None)
                 statuses.append("ambiguous")
                 continue
-            m = normaliser.resolve(name)
+            m = resolve_name(normaliser, name)
             ids.append(m.drug_id)
             statuses.append(m.status)
         claims.append(Claim(

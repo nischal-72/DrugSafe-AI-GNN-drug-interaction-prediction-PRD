@@ -151,9 +151,10 @@ class GroqClient:
     def _post(self, body: dict) -> tuple:
         """One round = each model once; returns (content, model). Sleeps only between rounds."""
         headers = {"Authorization": f"Bearer {self.api_key}"}
+        rejected: Dict[str, int] = {}  # model -> 400/422 (e.g. Groq json_validate_failed): skip it for this call
         for attempt in range(self.max_retries + 1):
             waits, err = [], None
-            for model in self.models:
+            for model in (m for m in self.models if m not in rejected):
                 try:
                     r = self.session.post(GROQ_URL, json={"model": model, **body}, headers=headers,
                                           timeout=self.timeout)
@@ -175,7 +176,13 @@ class GroqClient:
                         waits.append(self.backoff * 2 ** attempt)
                     err = LLMError(f"LLM HTTP {r.status_code} after {attempt + 1} attempts")
                     continue
-                raise LLMError(f"LLM HTTP {r.status_code}")  # 4xx other than 429: not retryable
+                if r.status_code in (400, 422) and len(self.models) > 1:
+                    logger.warning("LLM HTTP %d on %s; trying the next model", r.status_code, model)
+                    rejected[model] = r.status_code
+                    continue
+                raise LLMError(f"LLM HTTP {r.status_code}")  # other 4xx (auth, not found): not retryable
+            if len(rejected) == len(self.models):
+                raise LLMError(f"LLM HTTP {rejected[self.models[-1]]} from every model")
             if attempt < self.max_retries:
                 self.sleep(min(waits))  # the soonest any model is expected back
         raise err

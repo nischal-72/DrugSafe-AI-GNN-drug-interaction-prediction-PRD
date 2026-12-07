@@ -42,9 +42,17 @@ levels (not the other way round).
 
 ## "No interaction" claims
 
+A plain "these drugs do not interact" claim:
 - Mark **correct** only if **both** DDInter and DrugBank (or the FDA label) show no interaction for the pair.
 - Mark **incorrect** if either source lists any interaction.
 - Otherwise mark **not_checkable**.
+
+A claim that denies one specific effect ("A does not change B's levels", "no pharmacokinetic interaction",
+"no major interaction") is judged on that effect only:
+- **incorrect** if a source records that very effect (e.g. a source says A raises B's levels);
+- **correct** only if a source explicitly says that effect does not occur;
+- otherwise **not_checkable**. A listing of some other interaction between the two drugs does not make it
+  incorrect.
 
 ## Important
 

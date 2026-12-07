@@ -25,6 +25,34 @@ Graph-neural drug–drug interaction (DDI) prediction with an evidence-verified 
    pip install -r requirements.txt
    ```
 
+### Running the Web App (Phase C)
+
+The app answers a medication question (or checks an answer you paste), verifies each statement against the
+reference data and shows the model prediction for every drug pair. It uses the **demo** checkpoint
+(`checkpoints/gnn_siamese_demo/`, trained on all pairs; never used for evaluation) and needs the processed
+data in `data/processed/`.
+
+1. Put your Groq settings in `.env` at the repository root (git-ignored; never commit it):
+   ```
+   GROQ_API_KEY=...
+   GROQ_MODEL=openai/gpt-oss-120b
+   GROQ_FALLBACK_MODELS=openai/gpt-oss-20b,qwen/qwen3.8-27b
+   ```
+   Without a key the app still runs and shows the reference-data check only.
+2. Start it (localhost only) and open <http://127.0.0.1:8000>:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scriptsun_app.ps1
+   ```
+3. Demo cases (writes `docs/demo_cases.md`):
+   ```powershell
+   .venv\Scripts\python.exe scripts/demo_cases.py
+   ```
+
+API: `POST /api/check` `{question, answer_text?, ground_answer=true, drug_overrides?}`,
+`POST /api/predict` `{drug_a, drug_b}` (DrugBank ids or names), `GET /api/health`. Every response carries a
+disclaimer. The API allows 20 requests per minute per client, limits request size, and never logs question
+or answer text. The app never states that a combination is safe: it is a research prototype, not medical advice.
+
 ### Running the Data Pipeline & Generating Reports
 
 Run the complete data pipeline (ingestion, featurisation, directed pair construction, symmetric mitigation, and split generation):

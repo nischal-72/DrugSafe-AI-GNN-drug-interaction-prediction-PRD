@@ -91,3 +91,13 @@ def test_prompt_lists_the_86_label_templates():
     decompose("q", cap, normaliser(), CATEGORY_NAMES, CATEGORIES)
     assert "51 | therapeutic_efficacy_decreased | #Drug1 may decrease the analgesic activities of #Drug2." in cap.system
     assert len(cap.schema["properties"]["claims"]["items"]["properties"]["effect_label_id"]["enum"]) == 87
+
+
+def test_brand_with_generic_in_brackets_resolves():
+    from src.verify.claims import resolve_name
+    from tests.unit.verify_helpers import AP, IB, normaliser
+    n = normaliser()
+    assert resolve_name(n, "Eliquis (apixaban)").drug_id == AP and resolve_name(n, "Advil (Ibuprofen)").drug_id == IB
+    assert resolve_name(n, "Advil (apixaban)").status == "unrecognised"  # parts disagree: not resolved
+    assert resolve_name(n, "Lithium (salt)").drug_id is None  # an ambiguous part is never resolved
+    assert resolve_name(n, "Eliquis").drug_id == AP
