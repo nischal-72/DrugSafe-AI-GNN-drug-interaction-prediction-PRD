@@ -177,3 +177,76 @@ def test_review_sheet_priorities_and_seeded_sample():
     assert sum(p == 4 for p, _ in by.values()) == 2  # 30% of the 6 remaining, rounded
     assert s.review_required.sum() == 6 and list(s.priority) == sorted(s.priority)
     assert review_sheet(blind, scoring, seed=0).equals(s)
+
+
+# ---- BC-2c: reference labels (auto_label), review sheet with reference, three label sets ----
+# reference labels for ROWS 1..8 (pair-level claims only in practice; values chosen by hand)
+REF = ["correct", "correct", "", "incorrect", "", "", "", "incorrect"]
+
+
+def reference_df():
+    return pd.DataFrame([{"query_id": f"q{i // 2}", "claim_id": f"c{i % 2 + 1}", "reference_label": r}
+                         for i, r in enumerate(REF)])
+
+
+def test_t_b9_reference_labelled_set_and_agreement_with_human():
+    s = score(join(*files(), reference_df()))
+    r = s["reference_labelled"]
+    # rows 1 (SUP, correct), 2 (SUP, correct), 4 (CON, incorrect), 8 (UNV, incorrect)
+    assert r["n"] == 4 and r["abstention_rate"] == pytest.approx(1 / 4)
+    assert (r["error_exposure"], r["false_support_rate"], r["coverage_cost"]) == (0.0, 0.0, 0.0)
+    assert (r["precision_SUPPORTED"], r["recall_CONTRADICTED"]) == (pytest.approx(1.0), pytest.approx(1 / 2))
+    # human on those rows [c,i,i,i] vs reference [c,c,i,i]: 3/4 equal; pe = 1/4*2/4 + 3/4*2/4 = 1/2 -> kappa 1/2
+    a = s["reference_vs_human"]
+    assert (a["n"], a["share_equal"], a["kappa"]) == (4, pytest.approx(3 / 4), pytest.approx(1 / 2))
+    assert s["primary_human_reviewed"] == score(join(*files()))["primary_human_reviewed"]  # unchanged by reference
+    assert math.isnan(score(join(*files()))["reference_labelled"]["error_exposure"])  # no reference file: empty set
+
+
+def test_auto_label_pair_level_rules():
+    from scripts.auto_label import reference_labels
+    A, B, C, D = "DB1", "DB2", "DB3", "DB4"
+    rows = [  # (claim_type, text, precipitant, victim, effect_category, polarity, drug_status)
+        ("interaction_present", "A and B interact.", A, B, "", "affirmed", "resolved"),       # DDInter -> correct
+        ("interaction_present", "A and C interact.", A, C, "", "affirmed", "resolved"),       # DrugBank only -> none
+        ("interaction_present", "A inhibits B's metabolism.", A, B, "", "affirmed", "resolved"),  # mechanism -> none
+        ("interaction_absent", "There is no interaction.", C, A, "", "affirmed", "resolved"),  # DrugBank -> incorrect
+        ("interaction_absent", "A does not significantly affect B.", B, A, "", "affirmed", "resolved"),  # both
+        ("interaction_absent", "B and D do not interact.", B, D, "", "affirmed", "resolved"),  # not listed -> none
+        ("severity", "The interaction is usually mild.", A, B, "", "affirmed", "resolved"),  # Moderate -> incorrect
+        ("severity", "This is a moderate interaction.", B, A, "", "affirmed", "resolved"),   # -> correct
+        ("effect", "A raises B levels.", A, B, "serum_concentration_increased", "affirmed", "resolved"),  # none
+        ("interaction_present", "A and B interact.", A, "", "", "affirmed", "needs_confirmation"),  # none
+        ("interaction_present", "A and B do not interact.", A, B, "", "negated", "resolved"),  # absence -> incorrect
+    ]
+    scoring = pd.DataFrame([{"query_id": "q1", "claim_id": f"c{i}", "claim_type": t, "claim_text": x,
+                             "precipitant_id": p, "victim_id": v, "effect_category": e, "polarity": pol,
+                             "drug_status": st} for i, (t, x, p, v, e, pol, st) in enumerate(rows)])
+    scoring = pd.concat([scoring, pd.DataFrame([{"query_id": "q2", "claim_id": ""}])])  # no-claim row is skipped
+    ref = reference_labels(scoring, {(A, B): "Moderate"}, {(A, C), (A, B)})
+    got = list(zip(ref.reference_label, ref.reference_source, ref.reference_caveat))
+    assert got == [("correct", "DDInter", ""), ("", "", ""), ("", "", ""), ("incorrect", "DrugBank", ""),
+                   ("incorrect", "DDInter+DrugBank", "qualified_absence"), ("", "", ""),
+                   ("incorrect", "DDInter level Moderate", ""), ("correct", "DDInter level Moderate", ""),
+                   ("", "", ""), ("", "", ""), ("incorrect", "DDInter+DrugBank", "")]
+
+
+def test_review_sheet_with_reference_labels():
+    n = 15  # q0 and q6..q14 agree with the reference; q1 disagrees; q2..q5 have no reference
+    drafts = ["correct", "correct", "incorrect", "correct", "not_checkable", "correct"] + ["correct"] * 9
+    refs = ["correct", "incorrect", "", "", "", ""] + ["correct"] * 9
+    blind = pd.DataFrame({"query_id": [f"q{i:02d}" for i in range(n)], "claim_id": ["c1"] * n, "question": ["?"] * n,
+                          "claim_text": ["t"] * n, "llm_draft_label": drafts, "llm_draft_reason": [""] * n})
+    scoring = pd.DataFrame({"query_id": blind.query_id, "claim_id": ["c1"] * n,
+                            "claim_type": ["effect"] * 3 + ["interaction_absent"] + ["effect"] * 11})
+    reference = pd.DataFrame({"query_id": blind.query_id, "claim_id": ["c1"] * n, "reference_label": refs,
+                              "reference_source": ["DDInter" if r else "" for r in refs]})
+    s = review_sheet(blind, scoring, seed=0, reference=reference)
+    by = dict(zip(s.query_id, zip(s.priority, s.review_reason)))
+    assert by["q01"] == (1, "reference disagrees with draft") and by["q02"] == (1, "draft incorrect")
+    assert by["q03"] == (2, "no-interaction claim") and by["q04"] == (3, "draft not_checkable")
+    assert by["q05"] == (5, "")  # 30% of 1 no-reference row rounds to 0
+    agree = [by[q] for q in ["q00"] + [f"q{i:02d}" for i in range(6, 15)]]
+    assert sum(p == 4 for p, _ in agree) == 2  # 20% of 10 reference = draft rows
+    assert all(r == "reference agrees with draft (optional)" for p, r in agree if p == 5)
+    assert int(s.review_required.sum()) == 6 and s.equals(review_sheet(blind, scoring, seed=0, reference=reference))

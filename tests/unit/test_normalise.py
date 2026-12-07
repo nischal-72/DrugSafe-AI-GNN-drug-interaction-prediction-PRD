@@ -104,3 +104,68 @@ def test_exact_single_word_beats_fuzzy_multiword_span():
 def test_fuzzy_span_never_crosses_punctuation_or_stopwords():
     ms = normaliser().find_mentions("ibuprofin, is it ok with warfarin")
     assert [(m.text, m.status) for m in ms] == [("ibuprofin", "needs_confirmation"), ("warfarin", "resolved")]
+
+
+# ---- DECISIONS #46 (BC-2c D1): stoplist, alias length, canonical-name tiebreak ----
+D1_NAMES = pd.DataFrame([
+    {"drugbank_id": "DB01204", "canonical_name": "Mitoxantrone", "synonyms": ["MIX", "DHAQ"], "brand_names": []},
+    {"drugbank_id": "DB00438", "canonical_name": "Ceftazidime", "synonyms": [], "brand_names": ["Fortum"]},
+    {"drugbank_id": "DB01075", "canonical_name": "Diphenhydramine", "synonyms": ["Benzhydramine"],
+     "brand_names": ["Benadryl"]},
+    {"drugbank_id": "DB00985", "canonical_name": "Dimenhydrinate", "synonyms": ["diphenhydramine", "Benzhydramine"],
+     "brand_names": []},
+    {"drugbank_id": "DB00264", "canonical_name": "Metoprolol", "synonyms": [], "brand_names": []},
+    {"drugbank_id": "DB01118", "canonical_name": "Amiodarone", "synonyms": [], "brand_names": []},
+    {"drugbank_id": "DB06724", "canonical_name": "Iron", "synonyms": [], "brand_names": []}])
+
+
+def test_stoplist_word_is_never_a_drug_even_if_a_synonym():
+    n = Normaliser(D1_NAMES)
+    assert n.resolve("mix").status == "unrecognised" and n.resolve("MIX").status == "unrecognised"
+    assert n.resolve("forum").status == "unrecognised"  # fuzzy (Fortum 90.9) never applies to stoplist words
+    assert n.resolve("Fortum").drug_id == "DB00438"
+    ms = n.find_mentions("Someone on a forum said you can mix metoprolol with amiodarone. Can you?")
+    assert [(m.text, m.drug_id) for m in ms] == [("metoprolol", "DB00264"), ("amiodarone", "DB01118")]
+    assert ("synonym", "MIX", "DB01204", "stoplist") in n.removed
+
+
+def test_short_synonyms_are_dropped_but_short_canonical_names_kept():
+    n = Normaliser(D1_NAMES)
+    assert n.resolve("DHAQ").status == "unrecognised" and ("synonym", "DHAQ", "DB01204", "short") in n.removed
+    assert n.resolve("iron").drug_id == "DB06724"  # canonical names are exempt from the length rule
+    assert Normaliser(D1_NAMES, min_alias_len=4).resolve("DHAQ").drug_id == "DB01204"
+
+
+def test_canonical_name_of_one_drug_wins_over_other_drugs_synonyms():
+    n = Normaliser(D1_NAMES)
+    m = n.resolve("Diphenhydramine")
+    assert (m.status, m.drug_id) == ("resolved", "DB01075")
+    assert n.resolve("benzhydramine").status == "ambiguous"  # a synonym of both, canonical of neither
+
+
+def test_custom_stoplist_and_file_loads():
+    from src.verify.normalise import load_stoplist
+    words = load_stoplist()
+    assert {"mix", "forum", "for", "all", "can", "take", "with", "raise", "sugar"} <= words
+    assert not any(w.startswith("#") for w in words)
+    assert Normaliser(D1_NAMES, stoplist=[], min_alias_len=3).resolve("mix").drug_id == "DB01204"  # both rules off
+
+
+SPOT_CHECK = {"Advil": "DB01050", "Motrin": "DB01050", "Tylenol": "DB00316", "Eliquis": "DB06605",
+              "Coumadin": "DB00682", "Lipitor": "DB01076", "Zocor": "DB00641", "Plavix": "DB00758",
+              "Prozac": "DB00472", "Zoloft": "DB01104", "Xanax": "DB00404", "Valium": "DB00829",
+              "Nexium": "DB00736", "Prilosec": "DB00338", "Glucophage": "DB00331", "Viagra": "DB00203",
+              "Lasix": "DB00695", "Norvasc": "DB00381", "aspirin": "DB00945"}
+
+
+def test_twenty_spot_check_names_on_the_real_table():
+    from pathlib import Path
+    p = Path(__file__).resolve().parents[2] / "data/processed/drug_names.parquet"
+    if not p.is_file():
+        pytest.skip("name table not built (data/ is git-ignored)")
+    n = Normaliser(pd.read_parquet(p))
+    for name, did in SPOT_CHECK.items():
+        assert (n.resolve(name).status, n.resolve(name).drug_id) == ("resolved", did), name
+    m = n.resolve("ibuprofin")
+    assert (m.status, m.candidates) == ("needs_confirmation", ["DB01050"])
+    assert n.resolve("Diphenhydramine").drug_id == "DB01075" and n.resolve("mix").status == "unrecognised"

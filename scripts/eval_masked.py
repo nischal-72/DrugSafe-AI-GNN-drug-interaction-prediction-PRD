@@ -78,8 +78,9 @@ def build_claims(pairs: pd.DataFrame, categories: pd.DataFrame, seed: int = 0,
 
 def evaluate(claims: Sequence[Tuple[Claim, str]], store: RecordStore, gnn_source: GNNEvidenceSource,
              taus: Sequence[float] = TAUS) -> pd.DataFrame:
-    """Per tau and claim kind: share tagged model_predicted_unconfirmed, and share tagged in the claimed order
-    (not model_reverse_order_only). Records must be hidden, so nothing may be SUPPORTED."""
+    """Per tau and claim kind: share tagged model_predicted_unconfirmed by the engine (claimed order for
+    directional effects, either order for symmetric ones; DECISIONS #47), and the old rule for comparison
+    (category probability >= tau in either order, #31). Records must be hidden, so nothing may be SUPPORTED."""
     cat_names = list(store.categories["effect_category"].unique())
     evidence = []
     for c, kind in claims:
@@ -89,6 +90,9 @@ def evaluate(claims: Sequence[Tuple[Claim, str]], store: RecordStore, gnn_source
     rows = []
     for tau in taus:
         res = [(kind, decide(c, [], [], g, tau, cat_names)) for c, kind, g in evidence]
+        old = [(kind, g is not None and max(g.forward.category_probs.get(c.effect_category, 0.0),
+                                            g.reverse.category_probs.get(c.effect_category, 0.0)) >= tau)
+               for c, kind, g in evidence]
         n_true_tagged = sum(TAG in r.tags for k, r in res if k == "true")
         for kind in KINDS:
             rs = [r for k, r in res if k == kind]
@@ -98,8 +102,7 @@ def evaluate(claims: Sequence[Tuple[Claim, str]], store: RecordStore, gnn_source
             rows.append({
                 "tau_high": tau, "kind": kind, "n": len(rs),
                 "share_tagged": tagged / len(rs),
-                "share_tagged_claimed_order": sum(TAG in r.tags and "model_reverse_order_only" not in r.tags
-                                                  for r in rs) / len(rs),
+                "share_tagged_either_order_old": sum(t for k, t in old if k == kind) / len(rs),
                 "precision_vs_true": (n_true_tagged / (n_true_tagged + tagged) if kind != "true" and
                                       n_true_tagged + tagged else float("nan")),
                 "share_unverifiable": sum(r.verdict == "UNVERIFIABLE" for r in rs) / len(rs),
@@ -115,9 +118,10 @@ def to_markdown(df: pd.DataFrame, meta: Dict[str, str]) -> str:
     head = "| tau_high | " + " | ".join(f"{k} (n={n[k]})" for k in KINDS if k in n) + " |"
     sep = "| --- " * (1 + sum(k in n for k in KINDS)) + "|"
     lines = ["# Masked GNN-evidence evaluation", ""] + [f"- **{k}:** {v}" for k, v in meta.items()]
-    for col, title in (("share_tagged", "Share tagged `model_predicted_unconfirmed` (either order, as the engine tags)"),
-                       ("share_tagged_claimed_order", "Share tagged in the claimed order (excluding "
-                                                      "`model_reverse_order_only`)")):
+    for col, title in (("share_tagged", "Share tagged `model_predicted_unconfirmed` (current engine: claimed order "
+                                        "for directional effects, either order for symmetric)"),
+                       ("share_tagged_either_order_old", "Old rule, for comparison: category probability >= tau in "
+                                                         "either order")):
         lines += ["", f"## {title}", "", head, sep]
         for tau, g in df.groupby("tau_high"):
             g = g.set_index("kind")

@@ -225,6 +225,26 @@ def test_model_prediction_in_reverse_order_only_is_tagged():
     assert {"model_predicted_unconfirmed", "model_reverse_order_only"} <= set(r.tags)
 
 
+def test_directional_effect_needs_the_claimed_order():  # DECISIONS #47 (D2)
+    cat = "anticoagulant_activity_increased"
+    r = run(claim(SI, IB, cat=cat), gnn(LOW, HIGH, cat=cat))
+    assert (r.reason_code, r.tags) == ("low_model_confidence", ["model_reverse_order_only"])
+    r = run(claim(SI, IB, cat=cat), gnn(HIGH, LOW, cat=cat))
+    assert r.tags == ["model_predicted_unconfirmed"]
+
+
+@pytest.mark.parametrize("label,either", [(32, True), (19, False), (None, False)])
+def test_mixed_category_order_rule_follows_the_named_label(label, either):
+    cat = "qtc_prolongation"  # label 19 directional, 32 symmetric
+    r = run(claim(SI, IB, cat=cat, label=label), gnn(LOW, HIGH, cat=cat))
+    assert ("model_predicted_unconfirmed" in r.tags) == either and "model_reverse_order_only" in r.tags
+
+
+def test_pair_level_claim_keeps_either_order():
+    r = run(claim(SI, IB, ctype="interaction_present"), gnn(LOW, HIGH))
+    assert {"model_predicted_unconfirmed", "model_reverse_order_only"} <= set(r.tags)
+
+
 def test_tau_high_is_configurable():
     assert "model_predicted_unconfirmed" in run(claim(SI, IB, cat="bleeding_risk"), gnn(0.4), tau=0.3).tags
     assert "model_predicted_unconfirmed" not in run(claim(SI, IB, cat="bleeding_risk"), gnn(0.4), tau=0.5).tags

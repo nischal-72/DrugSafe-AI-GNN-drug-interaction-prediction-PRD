@@ -2,7 +2,8 @@
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Literal, Optional, Set
+from pathlib import Path
+from typing import Dict, Iterable, List, Literal, Optional, Set, Tuple, Union
 
 import pandas as pd
 from rapidfuzz import fuzz, process
@@ -17,9 +18,13 @@ _SALT = re.compile(
     re.IGNORECASE,
 )
 _CHEM_WORD = re.compile(r"(yl|oxy|ate|ide)$", re.IGNORECASE)  # only checked in multi-word names
-_STOP = {"and", "with", "the", "can", "take", "for", "are", "not", "may", "drug", "drugs", "tablet",
-         "tablets", "mg", "together", "should", "does", "interaction", "interact", "combined", "is", "or",
-         "of", "to", "in", "on", "it", "my", "me", "a", "an", "i", "if", "any", "that", "this", "these"}
+STOPLIST_PATH = Path(__file__).resolve().parents[2] / "configs" / "name_stoplist.txt"
+MIN_ALIAS_LEN = 5  # synonyms and brands shorter than this are never matched (DECISIONS #46)
+
+
+def load_stoplist(path: Union[str, Path] = STOPLIST_PATH) -> Set[str]:
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    return {w.strip().casefold() for w in lines if w.strip() and not w.lstrip().startswith("#")}
 
 
 def looks_like_drug_name(s: str, max_len: int = 40) -> bool:
@@ -61,30 +66,53 @@ class Mention:
 class Normaliser:
     """Maps names (canonical, synonyms, brands) to DrugBank ids.
 
-    Only exact (case-insensitive) names resolve. A key shared by several drugs is `ambiguous`; a fuzzy
-    hit is never accepted automatically: it is `needs_confirmation` with every candidate within `margin`
-    of the best score (look-alike names such as hydroxyzine/hydralazine differ in one or two letters).
+    Only exact (case-insensitive) names resolve. A key shared by several drugs is `ambiguous`, unless it
+    is the canonical name of exactly one of them (then it resolves to that drug). A fuzzy hit is never
+    accepted automatically: it is `needs_confirmation` with every candidate within `margin` of the best
+    score (look-alike names such as hydroxyzine/hydralazine differ in one or two letters).
+    Stoplist words are never names (not indexed, never fuzzy-matched); synonyms and brands need at least
+    `min_alias_len` characters. Dropped entries are kept in `removed` as (kind, name, drug id, reason).
     """
 
     def __init__(self, names: pd.DataFrame, threshold: float = 88.0, margin: float = 2.0,
-                 min_fuzzy_len: int = 5):
+                 min_fuzzy_len: int = 5, stoplist: Optional[Iterable[str]] = None,
+                 min_alias_len: int = MIN_ALIAS_LEN):
         self.threshold, self.margin, self.min_fuzzy_len = threshold, margin, min_fuzzy_len
+        self.stop = load_stoplist() if stoplist is None else {w.casefold() for w in stoplist}
         self.index: Dict[str, Set[str]] = {}
+        self.canonical_index: Dict[str, Set[str]] = {}
         self.canonical: Dict[str, str] = {}
+        self.removed: List[Tuple[str, str, str, str]] = []
         for r in names.itertuples(index=False):
             self.canonical[r.drugbank_id] = r.canonical_name
-            for n in [r.canonical_name, *_as_list(r.synonyms), *_as_list(r.brand_names)]:
-                if isinstance(n, str) and n.strip():
-                    self.index.setdefault(n.strip().casefold(), set()).add(r.drugbank_id)
+            entries = [("canonical", r.canonical_name)] + [("synonym", n) for n in _as_list(r.synonyms)] +                       [("brand", n) for n in _as_list(r.brand_names)]
+            for kind, n in entries:
+                if not isinstance(n, str) or not n.strip():
+                    continue
+                key = n.strip().casefold()
+                if key in self.stop:
+                    self.removed.append((kind, n, r.drugbank_id, "stoplist"))
+                    continue
+                if kind != "canonical" and len(key) < min_alias_len:
+                    self.removed.append((kind, n, r.drugbank_id, "short"))
+                    continue
+                self.index.setdefault(key, set()).add(r.drugbank_id)
+                if kind == "canonical":
+                    self.canonical_index.setdefault(key, set()).add(r.drugbank_id)
         self._keys = list(self.index)
         self._max_words = max(len(k.split()) for k in self._keys) if self._keys else 1
 
     def resolve(self, name: str) -> Mention:
         key = name.strip().casefold()
+        if key in self.stop:
+            return Mention(name, "unrecognised")
         if key in self.index:
             ids = sorted(self.index[key])
             if len(ids) == 1:
                 return Mention(name, "resolved", ids[0], ids, 100.0)
+            canon = self.canonical_index.get(key, set())
+            if len(canon) == 1:  # e.g. diphenhydramine, also a synonym of the salt dimenhydrinate
+                return Mention(name, "resolved", next(iter(canon)), ids, 100.0)
             return Mention(name, "ambiguous", None, ids, 100.0)
         if len(key) >= self.min_fuzzy_len:
             hits = process.extract(key, self._keys, scorer=fuzz.ratio, limit=10,
@@ -109,7 +137,7 @@ class Normaliser:
             for n in range(min(self._max_words, len(words) - i), 0, -1):
                 span = words[i:i + n]
                 phrase = text[span[0][1]:span[-1][2]]
-                if n == 1 and (phrase.casefold() in _STOP or len(phrase) < 3):
+                if n == 1 and (phrase.casefold() in self.stop or len(phrase) < 3):
                     continue
                 spans.append((n, span, phrase))
             found = None
@@ -120,7 +148,8 @@ class Normaliser:
             if found is None:
                 for n, span, phrase in spans:  # fuzzy pass
                     clean = all(text[a[2]:b[1]].isspace() for a, b in zip(span, span[1:]))
-                    if n > 1 and (not clean or span[0][0].casefold() in _STOP or span[-1][0].casefold() in _STOP):
+                    if n > 1 and (not clean or span[0][0].casefold() in self.stop or
+                                  span[-1][0].casefold() in self.stop):
                         continue
                     m = self.resolve(phrase)
                     if m.status != "unrecognised":

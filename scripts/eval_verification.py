@@ -2,9 +2,12 @@
 
 Joins data/eval/claims_to_annotate.csv (system verdicts) with data/eval/claims_blind.csv (labels:
 correct / incorrect / not_checkable) on (query_id, claim_id).
-- PRIMARY: human-reviewed rows only; the human label is annotator1_label.
-- SECONDARY (clearly labelled): all rows, with the LLM draft (llm_draft_label) accepted where no human label exists.
-- Pre-annotation agreement: LLM draft vs human label on rows with both (share equal and Cohen's kappa).
+Three label sets, each reported separately:
+- human_reviewed (PRIMARY): rows with a human label (annotator1_label).
+- reference_labelled: rows with a reference_label from data/eval/claims_reference.csv (DDInter / DrugBank,
+  pair-level claims only). DrugBank listings are NOT independent of the system's own evidence.
+- drafts_accepted (UNREVIEWED): all rows, the LLM draft accepted where no human label exists.
+- Agreement: LLM draft vs human ("pre-annotation agreement") and reference vs human, on rows with both.
 - Inter-annotator kappa: annotator1_label vs annotator2_label on doubly-labelled rows.
 Expected verdict per label: correct -> SUPPORTED, incorrect -> CONTRADICTED, not_checkable -> UNVERIFIABLE.
 
@@ -15,21 +18,26 @@ import argparse
 import math
 import sys
 from pathlib import Path
+from typing import Optional
 
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 LABELS = ("correct", "incorrect", "not_checkable")
 EXPECTED = {"correct": "SUPPORTED", "incorrect": "CONTRADICTED", "not_checkable": "UNVERIFIABLE"}
-LABEL_COLS = ("annotator1_label", "annotator2_label", "llm_draft_label")
+LABEL_COLS = ("annotator1_label", "annotator2_label", "llm_draft_label", "reference_label")
+REFERENCE_NOTE = "DrugBank listing is NOT independent of the system's own evidence"
 
 
-def join(scoring: pd.DataFrame, blind: pd.DataFrame) -> pd.DataFrame:
+def join(scoring: pd.DataFrame, blind: pd.DataFrame, reference: Optional[pd.DataFrame] = None) -> pd.DataFrame:
     s = scoring[scoring["claim_id"].fillna("") != ""].drop(columns=["annotator1_label", "annotator2_label",
                                                                    "source_note"], errors="ignore")
-    b = blind.reindex(columns=["query_id", "claim_id", *LABEL_COLS])
+    b = blind.reindex(columns=["query_id", "claim_id", *LABEL_COLS[:3]])
     j = s.merge(b, on=["query_id", "claim_id"], how="inner", validate="one_to_one")
     assert len(j) == len(b.dropna(subset=["claim_id"])), "every blind-sheet claim must have a scored row"
+    ref = (reference if reference is not None else pd.DataFrame(columns=["query_id", "claim_id"]))
+    ref = ref.reindex(columns=["query_id", "claim_id", "reference_label"]).astype(object)
+    j = j.merge(ref, on=["query_id", "claim_id"], how="left", validate="one_to_one")
     for c in LABEL_COLS:
         j[c] = j[c].fillna("").astype(str).str.strip().str.lower()
         bad = set(j[c]) - set(LABELS) - {""}
@@ -67,16 +75,22 @@ def metrics(gold: pd.Series, verdict: pd.Series) -> dict:
     return m
 
 
+def _agreement(a: pd.Series, b: pd.Series) -> dict:
+    both = (a != "") & (b != "")
+    return {"n": int(both.sum()), "share_equal": _ratio(int((a[both] == b[both]).sum()), int(both.sum())),
+            "kappa": cohen_kappa(a[both], b[both])}
+
+
 def score(j: pd.DataFrame) -> dict:
-    human, a2, drafts = j["annotator1_label"], j["annotator2_label"], j["llm_draft_label"]
-    both = (human != "") & (drafts != "")
+    human, a2, drafts, ref = (j[c] for c in ("annotator1_label", "annotator2_label", "llm_draft_label",
+                                             "reference_label"))
     double = (human != "") & (a2 != "")
     return {
         "primary_human_reviewed": metrics(human, j["verdict"]),
+        "reference_labelled": metrics(ref, j["verdict"]),
         "secondary_drafts_accepted": metrics(human.where(human != "", drafts), j["verdict"]),
-        "pre_annotation_agreement": {"n": int(both.sum()),
-                                     "share_equal": _ratio(int((human[both] == drafts[both]).sum()), int(both.sum())),
-                                     "kappa": cohen_kappa(human[both], drafts[both])},
+        "pre_annotation_agreement": _agreement(human, drafts),
+        "reference_vs_human": _agreement(human, ref),
         "inter_annotator": {"n": int(double.sum()), "kappa": cohen_kappa(human[double], a2[double])},
         "n_claims": len(j), "n_unlabelled": int(((human == "") & (drafts == "")).sum()),
     }
@@ -90,13 +104,19 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--scoring", default="data/eval/claims_to_annotate.csv")
     ap.add_argument("--blind", default="data/eval/claims_blind.csv")
+    ap.add_argument("--reference", default="data/eval/claims_reference.csv")
     args = ap.parse_args()
+    ref_path = ROOT / args.reference
+    reference = pd.read_csv(ref_path, dtype=str, keep_default_na=False) if ref_path.is_file() else None
     j = join(pd.read_csv(ROOT / args.scoring, dtype=str, keep_default_na=False),
-             pd.read_csv(ROOT / args.blind, dtype=str, keep_default_na=False))
+             pd.read_csv(ROOT / args.blind, dtype=str, keep_default_na=False), reference)
     s = score(j)
-    print(f"claims {s['n_claims']}, with neither a human nor a draft label {s['n_unlabelled']}")
-    for section in ("primary_human_reviewed", "secondary_drafts_accepted (UNREVIEWED DRAFTS COUNTED AS LABELS)",
-                    "pre_annotation_agreement", "inter_annotator"):
+    print(f"claims {s['n_claims']}, with neither a human nor a draft label {s['n_unlabelled']}; "
+          f"reference labels: {args.reference if reference is not None else 'none'}")
+    for section in ("primary_human_reviewed (HUMAN LABELS)",
+                    f"reference_labelled (DDInter / DrugBank, pair-level claims only; {REFERENCE_NOTE})",
+                    "secondary_drafts_accepted (UNREVIEWED DRAFTS COUNTED AS LABELS)",
+                    "pre_annotation_agreement (LLM draft vs human)", "reference_vs_human", "inter_annotator"):
         key = section.split(" ")[0]
         print(f"\n[{section}]")
         for k, v in s[key].items():

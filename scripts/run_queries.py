@@ -102,6 +102,7 @@ def main() -> int:
     print(f"\n{len(queries)} queries, {len(blind)} claims -> {out.relative_to(ROOT)}/claims_to_annotate.csv, claims_blind.csv")
     print(f"wall time {wall:.1f} s; LLM network calls {getattr(llm, 'network_calls', '?')} "
           f"({getattr(llm, 'network_seconds', 0.0):.1f} s), cache hits {getattr(llm, 'cache_hits', '?')}")
+    print("answers per model:", getattr(llm, "model_calls", "?"))
     return 0
 
 

@@ -74,18 +74,25 @@ def _gnn_items(gnn: Optional[GNNEvidence], category: Optional[str]) -> List[Evid
 
 
 def _no_record(claim_id: str, gnn: Optional[GNNEvidence], score_fwd: float, score_rev: float, tau: float,
-               category: Optional[str], extra_tags: Sequence[str] = ()) -> VerdictResult:
-    """PRD rows 3 and 4: no matching record -> always UNVERIFIABLE."""
+               category: Optional[str], extra_tags: Sequence[str] = (), either_order: bool = True) -> VerdictResult:
+    """PRD rows 3 and 4: no matching record -> always UNVERIFIABLE.
+
+    either_order=False (directional effect claims, DECISIONS #47): only the claimed order can assert; a
+    reverse-order hit is reported as `model_reverse_order_only` without `model_predicted_unconfirmed`.
+    """
     tags = list(extra_tags)
+    asserted = score_fwd >= tau or (either_order and score_rev >= tau)
     if gnn is None:
         reason = "no_evidence"
-    elif max(score_fwd, score_rev) >= tau:
+    elif asserted:
         reason = "no_evidence"
         tags.append("model_predicted_unconfirmed")
         if score_fwd < tau:
             tags.append("model_reverse_order_only")
     else:
         reason = "low_model_confidence"
+        if score_rev >= tau:
+            tags.append("model_reverse_order_only")
     return VerdictResult(claim_id=claim_id, verdict="UNVERIFIABLE", reason_code=reason, tags=tags,
                          evidence=_gnn_items(gnn, category))
 
@@ -102,14 +109,30 @@ def _default_implications() -> List[Implication]:
 
 
 _LABEL_CATEGORY: Optional[Dict[int, str]] = None
+_LABEL_SYMMETRIC: Optional[Dict[int, bool]] = None
+_CATEGORY_SYMMETRIC: Optional[Dict[str, bool]] = None  # True only if every label of the category is symmetric
 
 
 def _load_label_info() -> None:
-    global _LABEL_PRECISE, _LABEL_CATEGORY
+    global _LABEL_PRECISE, _LABEL_CATEGORY, _LABEL_SYMMETRIC, _CATEGORY_SYMMETRIC
     if _LABEL_PRECISE is None:
         cats = load_categories(IMPLICATIONS_CSV.parent / "effect_categories.csv")
         _LABEL_PRECISE = dict(zip(cats["label"], cats["precise"].astype(bool)))
         _LABEL_CATEGORY = dict(zip(cats["label"], cats["effect_category"]))
+        sym = cats["direction"] == "symmetric"
+        _LABEL_SYMMETRIC = dict(zip(cats["label"], sym))
+        _CATEGORY_SYMMETRIC = sym.groupby(cats["effect_category"]).all().to_dict()
+
+
+def either_order_applies(category: str, label: Optional[int]) -> bool:
+    """Symmetric effects may be asserted from either drug order; directional ones only from the claimed order.
+
+    A named label decides; otherwise the category counts as symmetric only if all its labels are.
+    """
+    _load_label_info()
+    if label is not None and label in _LABEL_SYMMETRIC:
+        return bool(_LABEL_SYMMETRIC[label])
+    return bool(_CATEGORY_SYMMETRIC.get(category, False))
 
 
 def _label_precise(label: Optional[int]) -> bool:
@@ -205,6 +228,7 @@ def decide(claim: Claim, forward: Sequence[Record], reverse: Sequence[Record], g
     opposite = [r for r in forward if r.opposite_category == cat] if claim_precise else []
     pf = gnn.forward.category_probs.get(cat, 0.0) if gnn else 0.0
     pr = gnn.reverse.category_probs.get(cat, 0.0) if gnn else 0.0
+    either = either_order_applies(cat, lbl)
 
     if claim.polarity == "negated":
         if match or implied:
@@ -213,7 +237,7 @@ def decide(claim: Claim, forward: Sequence[Record], reverse: Sequence[Record], g
                                  evidence=_record_items(match or implied))
         if records or listed:  # other effects recorded: says nothing explicit about this one
             return unverifiable("no_evidence", ["negation_not_provable"], known)
-        return _no_record(cid, gnn, pf, pr, tau_high, cat, ["negation_not_provable"])
+        return _no_record(cid, gnn, pf, pr, tau_high, cat, ["negation_not_provable"], either)
 
     if match:
         return VerdictResult(claim_id=cid, verdict="SUPPORTED", reason_code="record_confirms",
@@ -231,9 +255,9 @@ def decide(claim: Claim, forward: Sequence[Record], reverse: Sequence[Record], g
         tags = ["category_level_only"] if same_cat else (["different_effect_recorded"] if records else [])
         if listed:
             tags.append("listed_in_drugbank_no_detail")
-        r = _no_record(cid, gnn, pf, pr, tau_high, cat, tags)
+        r = _no_record(cid, gnn, pf, pr, tau_high, cat, tags, either)
         return r.model_copy(update={"reason_code": "no_matching_record", "evidence": known + r.evidence})
-    return _no_record(cid, gnn, pf, pr, tau_high, cat)
+    return _no_record(cid, gnn, pf, pr, tau_high, cat, either_order=either)
 
 
 def verify_claims(claims: Sequence[Claim], store: RecordStore, gnn_source: Optional[GNNEvidenceSource],

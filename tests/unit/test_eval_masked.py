@@ -39,7 +39,7 @@ def test_evaluate_per_kind_with_hidden_records():
     df = evaluate(build_claims(PAIRS, CATEGORIES, known=KNOWN), st, gnn)
     assert sorted(set(df.kind)) == sorted(KINDS) and sorted(set(df.tau_high)) == list(TAUS)
     assert (df.n_supported == 0).all() and (df.n_contradicted == 0).all() and (df.share_unverifiable == 1).all()
-    assert (df.share_tagged_claimed_order <= df.share_tagged).all()
+    assert (df.share_tagged <= df.share_tagged_either_order_old).all()  # claimed order never tags more
     for _, g in df.groupby("kind"):
         assert (g.sort_values("tau_high").share_tagged.diff().dropna() <= 0).all()  # higher tau never tags more
     md = to_markdown(df, {"x": "y"})
