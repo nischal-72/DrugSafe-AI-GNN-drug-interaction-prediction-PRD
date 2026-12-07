@@ -141,8 +141,9 @@ def decompose(answer: str, llm: LLMClient, normaliser: Normaliser, categories: S
             id=f"c{i}", text=rc.text, precipitant_id=ids[0], victim_id=ids[1],
             precipitant_name=rc.precipitant or "", victim_name=rc.victim or "",
             drug_status=max(statuses, key=_RANK.get), claim_type=rc.claim_type,
-            effect_category=rc.effect_category if rc.claim_type in ("effect", "severity") else None,
-            effect_label_id=rc.effect_label_id if rc.claim_type == "effect" else None,
+            # kept for interaction_present too: the verdict guard re-types mechanism claims (DECISIONS #41)
+            effect_category=rc.effect_category if rc.claim_type in ("effect", "severity", "interaction_present") else None,
+            effect_label_id=rc.effect_label_id if rc.claim_type in ("effect", "interaction_present") else None,
             polarity=rc.polarity,
         ))
     return Decomposition(claims=claims)

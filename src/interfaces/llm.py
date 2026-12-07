@@ -9,7 +9,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Callable, Dict, Optional, Protocol, Union
+from typing import Callable, Dict, Optional, Protocol, Sequence, Union
 
 import requests
 
@@ -72,7 +72,13 @@ class StubLLM:
 
 
 class GroqClient:
-    """Groq OpenAI-compatible chat completions; temperature 0, retries, on-disk cache."""
+    """Groq OpenAI-compatible chat completions; temperature 0, retries, on-disk cache.
+
+    Model fallback: GROQ_MODEL first, then GROQ_FALLBACK_MODELS (comma-separated). On 429/5xx/timeout
+    the next model is tried at once; the client sleeps (Retry-After or backoff) only after every model
+    in a round failed. Answers are cached per model; a cached answer from any listed model is reused.
+    last_model / model_calls record which model answered (names only, never content).
+    """
 
     def __init__(
         self,
@@ -84,31 +90,40 @@ class GroqClient:
         backoff: float = 1.0,
         session: Optional[requests.Session] = None,
         sleep: Callable[[float], None] = time.sleep,
+        fallback_models: Optional[Sequence[str]] = None,
     ):
         self.api_key = api_key or os.environ.get("GROQ_API_KEY")
         self.model = model or os.environ.get("GROQ_MODEL")
         if not self.api_key or not self.model:
             raise LLMError("Set GROQ_API_KEY and GROQ_MODEL in the environment to use GroqClient.")
+        if fallback_models is None:
+            fallback_models = os.environ.get("GROQ_FALLBACK_MODELS", "").split(",")
+        self.models = list(dict.fromkeys([self.model, *(m.strip() for m in fallback_models if m.strip())]))
         self.cache_dir = Path(cache_dir) if cache_dir else None
         self.timeout, self.max_retries, self.backoff = timeout, max_retries, backoff
         self.session = session or requests.Session()
         self.sleep = sleep
         self.network_calls = self.cache_hits = 0  # counters only; nothing about content is kept
         self.network_seconds = 0.0
+        self.last_model: Optional[str] = None
+        self.model_calls: Dict[str, int] = {m: 0 for m in self.models}  # answers per model (network + cache)
+
+    def _cache_file(self, model: str, system: str, user: str) -> Optional[Path]:
+        return self.cache_dir / f"{_key(model, system, user)}.json" if self.cache_dir is not None else None
 
     def complete(self, system: str, user: str, json_schema: Optional[dict] = None) -> str:
         if json_schema is not None:  # JSON mode needs the word JSON in the prompt; give the schema too
             system = f"{system}\n\nRespond with a single JSON object matching this JSON schema:\n{json.dumps(json_schema)}"
-        cache_file = None
-        if self.cache_dir is not None:
-            cache_file = self.cache_dir / f"{_key(self.model, system, user)}.json"
-            if cache_file.is_file():
+        for m in self.models:
+            f = self._cache_file(m, system, user)
+            if f is not None and f.is_file():
                 logger.info("LLM cache hit")
                 self.cache_hits += 1
-                return json.loads(cache_file.read_text(encoding="utf-8"))["content"]
+                self.last_model = m
+                self.model_calls[m] += 1
+                return json.loads(f.read_text(encoding="utf-8"))["content"]
 
         body = {
-            "model": self.model,
             "temperature": 0,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }
@@ -116,7 +131,7 @@ class GroqClient:
             body["response_format"] = {"type": "json_object"}
         t0 = time.perf_counter()
         try:
-            content = self._post(body)
+            content, model = self._post(body)
         finally:
             self.network_calls += 1
             self.network_seconds += time.perf_counter() - t0
@@ -125,38 +140,42 @@ class GroqClient:
                 json.loads(content)
             except json.JSONDecodeError as e:
                 raise LLMError("LLM returned invalid JSON") from e
-        if cache_file is not None:
-            cache_file.parent.mkdir(parents=True, exist_ok=True)
-            cache_file.write_text(json.dumps({"content": content}), encoding="utf-8")
+        self.last_model = model
+        self.model_calls[model] += 1
+        f = self._cache_file(model, system, user)
+        if f is not None:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps({"content": content}), encoding="utf-8")
         return content
 
-    def _post(self, body: dict) -> str:
+    def _post(self, body: dict) -> tuple:
+        """One round = each model once; returns (content, model). Sleeps only between rounds."""
         headers = {"Authorization": f"Bearer {self.api_key}"}
         for attempt in range(self.max_retries + 1):
-            last = attempt == self.max_retries
-            try:
-                r = self.session.post(GROQ_URL, json=body, headers=headers, timeout=self.timeout)
-            except (requests.Timeout, requests.ConnectionError) as e:
-                logger.warning("LLM request failed (%s), attempt %d", type(e).__name__, attempt + 1)
-                if last:
-                    raise LLMError(f"LLM request failed after {attempt + 1} attempts: {type(e).__name__}") from e
-                self.sleep(self.backoff * 2 ** attempt)
-                continue
-            if r.status_code == 200:
+            waits, err = [], None
+            for model in self.models:
                 try:
-                    return r.json()["choices"][0]["message"]["content"]
-                except (ValueError, KeyError, IndexError) as e:
-                    raise LLMError("Unexpected LLM response shape") from e
-            if r.status_code == 429 or r.status_code >= 500:
-                logger.warning("LLM HTTP %d, attempt %d", r.status_code, attempt + 1)
-                if last:
-                    break
-                retry_after = r.headers.get("Retry-After")
-                try:
-                    wait = float(retry_after) if retry_after is not None else self.backoff * 2 ** attempt
-                except ValueError:
-                    wait = self.backoff * 2 ** attempt
-                self.sleep(wait)
-                continue
-            raise LLMError(f"LLM HTTP {r.status_code}")  # 4xx other than 429: not retryable
-        raise LLMError(f"LLM HTTP {r.status_code} after {self.max_retries + 1} attempts")
+                    r = self.session.post(GROQ_URL, json={"model": model, **body}, headers=headers,
+                                          timeout=self.timeout)
+                except (requests.Timeout, requests.ConnectionError) as e:
+                    logger.warning("LLM request failed (%s) on %s, attempt %d", type(e).__name__, model, attempt + 1)
+                    waits.append(self.backoff * 2 ** attempt)
+                    err = LLMError(f"LLM request failed after {attempt + 1} attempts: {type(e).__name__}")
+                    continue
+                if r.status_code == 200:
+                    try:
+                        return r.json()["choices"][0]["message"]["content"], model
+                    except (ValueError, KeyError, IndexError) as e:
+                        raise LLMError("Unexpected LLM response shape") from e
+                if r.status_code == 429 or r.status_code >= 500:
+                    logger.warning("LLM HTTP %d on %s, attempt %d", r.status_code, model, attempt + 1)
+                    try:
+                        waits.append(float(r.headers.get("Retry-After")))
+                    except (TypeError, ValueError):
+                        waits.append(self.backoff * 2 ** attempt)
+                    err = LLMError(f"LLM HTTP {r.status_code} after {attempt + 1} attempts")
+                    continue
+                raise LLMError(f"LLM HTTP {r.status_code}")  # 4xx other than 429: not retryable
+            if attempt < self.max_retries:
+                self.sleep(min(waits))  # the soonest any model is expected back
+        raise err

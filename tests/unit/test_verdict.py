@@ -1,6 +1,7 @@
 """T-B4..T-B7: verdict engine decision table, hallucination injection, masked index, safety summary."""
 
 import itertools
+import json
 import re
 
 import pytest
@@ -10,6 +11,8 @@ from src.verify.claims import Claim
 from src.verify.evidence import GNNEvidence, GNNEvidenceSource, GNNOrder
 from src.verify.verdict import (
     APPROVED_TEMPLATES,
+    LISTED_NOTE,
+    MECHANISM_CUE,
     NONE_FOUND,
     PairFinding,
     VerdictResult,
@@ -27,6 +30,7 @@ from tests.unit.verify_helpers import (
     FL,
     IB,
     NAME_OF,
+    ROOT,
     SI,
     SMILES,
     WA,
@@ -263,6 +267,8 @@ def test_t_b5_hallucination_injection():
          "UNVERIFIABLE", "no_matching_record"),
         (claim(FL, WA, cat="serum_concentration_increased", label=42, cid="imprecise-label"), "UNVERIFIABLE",
          "no_matching_record"),
+        (claim(SI, FL, "interaction_present", cid="mechanism-as-bare-interaction").model_copy(
+            update={"text": "Fluconazole impacts simvastatin's metabolism"}), "UNVERIFIABLE", "ambiguous_claim"),
     ]
     results = [run(c, gnn(LOW)) for c, _, _ in injected]
     for (c, verdict, reason), r in zip(injected, results):
@@ -348,3 +354,45 @@ def test_summary_with_no_pairs_and_pair_finding():
     f = pair_finding(SI, IB, store(), stub_source(), tau_high=0.0)
     assert (f.record_found, f.model_predicted) == (False, True)
     assert "model predicts" in summarise([f])
+
+
+# ---- BC-2b guard: mechanism claims typed as bare interactions ----
+MISTYPED = json.loads((ROOT / "tests" / "fixtures" / "llm" / "mistyped_claims.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("fx", MISTYPED, ids=[f["source"][-25:] for f in MISTYPED])
+def test_mistyped_mechanism_claims_from_live_run_are_not_supported(fx):
+    c = Claim(id="c4", text=fx["text"], precipitant_id=fx["precipitant_id"], victim_id=fx["victim_id"],
+              claim_type="interaction_present")
+    assert fx["verdict_before_guard"] == "SUPPORTED"  # what the live run returned
+    for listed in (True, False):
+        r = decide(c, [], [], None, TAU, CATEGORY_NAMES, listed=listed)
+        assert (r.verdict, r.reason_code, r.tags) == ("UNVERIFIABLE", "ambiguous_claim", ["mechanism_unspecified"])
+
+
+def test_mechanism_claim_with_category_is_retyped_as_effect():
+    c = claim(IB, AP, "interaction_present", cat="bleeding_risk")
+    c = c.model_copy(update={"text": "Ibuprofen and apixaban together increase bleeding risk"})
+    r = run(c, gnn(LOW))
+    assert (r.verdict, r.tags) == ("SUPPORTED", ["retyped_as_effect", "implied_by_record"])
+    c2 = c.model_copy(update={"effect_category": None, "effect_label_id": 65})  # category from the label
+    assert run(c2, gnn(LOW)).tags[0] == "retyped_as_effect"
+    rev = claim(IB, AP, "interaction_present", cat="anticoagulant_activity_increased").model_copy(
+        update={"text": "Ibuprofen increases the anticoagulant activity of apixaban"})
+    assert run(rev, gnn(LOW)).verdict == "CONTRADICTED"  # reversed direction now caught
+
+
+def test_bare_interaction_supported_says_nothing_about_mechanism():
+    for p, v in ((SI, FL), (AP, IB)):
+        r = run(claim(p, v, "interaction_present").model_copy(update={"text": "These two drugs interact."}), gnn(LOW))
+        assert (r.verdict, r.tags, r.note) == ("SUPPORTED", ["listed_unspecified"], LISTED_NOTE)
+    assert LISTED_NOTE == "Listed as interacting in DrugBank; no mechanism or direction verified."
+
+
+@pytest.mark.parametrize("text,fires", [
+    ("Esomeprazole impacts diazepam's metabolism", True), ("raises the serum levels of warfarin", True),
+    ("may prolong the QT interval", True), ("increases the risk of bleeding", True),
+    ("These drugs interact.", False), ("Avoid combining them.", False), ("They interact; talk to a doctor.", False),
+])
+def test_mechanism_cue(text, fires):
+    assert bool(MECHANISM_CUE.search(text)) == fires

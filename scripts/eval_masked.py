@@ -27,74 +27,107 @@ TAUS = (0.3, 0.4, 0.5, 0.6, 0.7)
 TAG = "model_predicted_unconfirmed"
 
 
-def build_claims(pairs: pd.DataFrame, categories: pd.DataFrame, seed: int = 0,
-                 known: Optional[pd.DataFrame] = None) -> List[Tuple[Claim, bool]]:
-    """(claim, is_true) for every pair: one TRUE claim, one FALSE claim with the same roles.
+KINDS = ("true", "reversed", "opposite", "random")
 
-    FALSE categories avoid every category recorded for the pair (either order) in `known` (default: `pairs`).
+
+def build_claims(pairs: pd.DataFrame, categories: pd.DataFrame, seed: int = 0,
+                 known: Optional[pd.DataFrame] = None) -> List[Tuple[Claim, str]]:
+    """(claim, kind) per pair: the TRUE claim and up to three FALSE claims with these kinds:
+
+    reversed - same label, roles swapped (directional labels only; skipped if that direction is recorded);
+    opposite - the opposite_category of the true label, same roles (only where one exists and is not recorded);
+    random   - a random category of the same direction kind not recorded for the pair (either order).
+    `known` (default: `pairs`) holds every recorded (drug1, drug2, label) used for these exclusions.
     """
     rng = np.random.default_rng(seed)
     cats = categories.set_index("label", drop=False)
     kinds = {k: sorted(categories.loc[categories["direction"] == k, "effect_category"].unique())
              for k in ("symmetric", "precipitant->victim")}
-    recorded: Dict[frozenset, set] = {}
     known = pairs if known is None else known
+    directed, unordered = set(), {}
     for d1, d2, lbl in zip(known.drug1_id, known.drug2_id, known.label):
-        recorded.setdefault(frozenset((d1, d2)), set()).add(cats.at[int(lbl), "effect_category"])
+        c = cats.at[int(lbl), "effect_category"]
+        directed.add((d1, d2, c))
+        unordered.setdefault(frozenset((d1, d2)), set()).add(c)
+
+    def pick_label(cat: str, kind: str) -> int:
+        ok = categories[(categories.effect_category == cat) & (categories.direction == kind)]
+        precise = ok[ok.precise] if "precise" in ok else ok
+        labels = sorted((precise if len(precise) else ok)["label"])
+        return int(labels[rng.integers(len(labels))])
+
+    def effect(cid, p, v, cat, lbl):
+        return Claim(id=cid, text=f"{cid}:{lbl}", precipitant_id=p, victim_id=v, claim_type="effect",
+                     effect_category=cat, effect_label_id=lbl)
+
     out = []
     for i, (d1, d2, lbl) in enumerate(zip(pairs.drug1_id, pairs.drug2_id, pairs.label)):
         lbl = int(lbl)
-        kind = cats.at[lbl, "direction"]
-        true_cat = cats.at[lbl, "effect_category"]
-        out.append((Claim(id=f"t{i}", text=f"true:{lbl}", precipitant_id=d1, victim_id=d2, claim_type="effect",
-                          effect_category=true_cat, effect_label_id=lbl), True))
-        options = [c for c in kinds[kind] if c not in recorded[frozenset((d1, d2))]]
+        kind, cat = cats.at[lbl, "direction"], cats.at[lbl, "effect_category"]
+        out.append((effect(f"t{i}", d1, d2, cat, lbl), "true"))
+        if kind != "symmetric" and (d2, d1, cat) not in directed:
+            out.append((effect(f"r{i}", d2, d1, cat, lbl), "reversed"))
+        opp = cats.at[lbl, "opposite_category"]
+        if isinstance(opp, str) and (d1, d2, opp) not in directed:
+            out.append((effect(f"o{i}", d1, d2, opp, pick_label(opp, kind)), "opposite"))
+        options = [c for c in kinds[kind] if c not in unordered[frozenset((d1, d2))]]
         fcat = options[rng.integers(len(options))]
-        flabels = sorted(categories.loc[(categories.effect_category == fcat) & (categories.direction == kind), "label"])
-        flbl = int(flabels[rng.integers(len(flabels))])
-        out.append((Claim(id=f"f{i}", text=f"false:{flbl}", precipitant_id=d1, victim_id=d2, claim_type="effect",
-                          effect_category=fcat, effect_label_id=flbl), False))
+        out.append((effect(f"f{i}", d1, d2, fcat, pick_label(fcat, kind)), "random"))
     return out
 
 
-def evaluate(claims: Sequence[Tuple[Claim, bool]], store: RecordStore, gnn_source: GNNEvidenceSource,
+def evaluate(claims: Sequence[Tuple[Claim, str]], store: RecordStore, gnn_source: GNNEvidenceSource,
              taus: Sequence[float] = TAUS) -> pd.DataFrame:
+    """Per tau and claim kind: share tagged model_predicted_unconfirmed, and share tagged in the claimed order
+    (not model_reverse_order_only). Records must be hidden, so nothing may be SUPPORTED."""
     cat_names = list(store.categories["effect_category"].unique())
     evidence = []
-    for c, truth in claims:
+    for c, kind in claims:
         fwd, rev = store.records_for_pair(c.precipitant_id, c.victim_id)
         assert not fwd and not rev and not store.listed(c.precipitant_id, c.victim_id), "records must be hidden"
-        evidence.append((c, truth, gnn_source.get(c.precipitant_id, c.victim_id)))
+        evidence.append((c, kind, gnn_source.get(c.precipitant_id, c.victim_id)))
     rows = []
     for tau in taus:
-        res = [(truth, decide(c, [], [], g, tau, cat_names)) for c, truth, g in evidence]
-        tagged_t = [TAG in r.tags for t, r in res if t]
-        tagged_f = [TAG in r.tags for t, r in res if not t]
-        tp, fp = sum(tagged_t), sum(tagged_f)
-        rows.append({
-            "tau_high": tau,
-            "n_true": len(tagged_t), "n_false": len(tagged_f),
-            "recall_true_tagged": tp / len(tagged_t),
-            "false_alarm_rate": fp / len(tagged_f),
-            "precision": tp / (tp + fp) if tp + fp else float("nan"),
-            "share_unverifiable": sum(r.verdict == "UNVERIFIABLE" for _, r in res) / len(res),
-            "n_supported": sum(r.verdict == "SUPPORTED" for _, r in res),
-            "n_contradicted": sum(r.verdict == "CONTRADICTED" for _, r in res),
-            "n_no_gnn": sum(g is None for _, _, g in evidence),
-        })
+        res = [(kind, decide(c, [], [], g, tau, cat_names)) for c, kind, g in evidence]
+        n_true_tagged = sum(TAG in r.tags for k, r in res if k == "true")
+        for kind in KINDS:
+            rs = [r for k, r in res if k == kind]
+            if not rs:
+                continue
+            tagged = sum(TAG in r.tags for r in rs)
+            rows.append({
+                "tau_high": tau, "kind": kind, "n": len(rs),
+                "share_tagged": tagged / len(rs),
+                "share_tagged_claimed_order": sum(TAG in r.tags and "model_reverse_order_only" not in r.tags
+                                                  for r in rs) / len(rs),
+                "precision_vs_true": (n_true_tagged / (n_true_tagged + tagged) if kind != "true" and
+                                      n_true_tagged + tagged else float("nan")),
+                "share_unverifiable": sum(r.verdict == "UNVERIFIABLE" for r in rs) / len(rs),
+                "n_supported": sum(r.verdict == "SUPPORTED" for r in rs),
+                "n_contradicted": sum(r.verdict == "CONTRADICTED" for r in rs),
+                "n_no_gnn": sum(g is None for c, k, g in evidence if k == kind),
+            })
     return pd.DataFrame(rows)
 
 
 def to_markdown(df: pd.DataFrame, meta: Dict[str, str]) -> str:
-    lines = ["# Masked GNN-evidence evaluation", ""] + [f"- **{k}:** {v}" for k, v in meta.items()] + [
-        "", "| tau_high | recall (TRUE tagged) | false-alarm rate (FALSE tagged) | precision | UNVERIFIABLE | "
-            "SUPPORTED | CONTRADICTED |", "| --- | --- | --- | --- | --- | --- | --- |"]
-    for r in df.itertuples():
-        lines.append(f"| {r.tau_high:.1f} | {r.recall_true_tagged:.3f} | {r.false_alarm_rate:.3f} | {r.precision:.3f} | "
-                     f"{r.share_unverifiable:.3f} | {r.n_supported} | {r.n_contradicted} |")
-    lines += ["", "Recall = share of TRUE claims tagged `model_predicted_unconfirmed`; false-alarm rate = share of "
-              "FALSE claims tagged; precision = tagged TRUE / all tagged. Every verdict is UNVERIFIABLE because "
-              "all records (and DrugBank id-list entries) of the held-out drugs are hidden.", ""]
+    n = df[df.tau_high == df.tau_high.iloc[0]].set_index("kind")["n"]
+    head = "| tau_high | " + " | ".join(f"{k} (n={n[k]})" for k in KINDS if k in n) + " |"
+    sep = "| --- " * (1 + sum(k in n for k in KINDS)) + "|"
+    lines = ["# Masked GNN-evidence evaluation", ""] + [f"- **{k}:** {v}" for k, v in meta.items()]
+    for col, title in (("share_tagged", "Share tagged `model_predicted_unconfirmed` (either order, as the engine tags)"),
+                       ("share_tagged_claimed_order", "Share tagged in the claimed order (excluding "
+                                                      "`model_reverse_order_only`)")):
+        lines += ["", f"## {title}", "", head, sep]
+        for tau, g in df.groupby("tau_high"):
+            g = g.set_index("kind")
+            lines.append(f"| {tau:.1f} | " + " | ".join(f"{g.at[k, col]:.3f}" for k in KINDS if k in g.index) + " |")
+    lines += ["", "TRUE = the recorded label (category, label id, roles). FALSE kinds: reversed = same label with the "
+              "roles swapped (directional labels only); opposite = the opposite category of the same quantity "
+              "(metabolism / serum concentration labels only); random = a random unrecorded category of the same "
+              "direction kind. Every verdict is UNVERIFIABLE (records and DrugBank id-list entries of the held-out "
+              f"drugs are hidden): SUPPORTED {int(df.n_supported.sum())}, CONTRADICTED {int(df.n_contradicted.sum())} "
+              "over all rows.", ""]
     return "\n".join(lines)
 
 
@@ -123,17 +156,20 @@ def main() -> int:
     claims = build_claims(sample, cats, args.seed, known)
     df = evaluate(claims, store, gnn)
     assert (df.n_supported == 0).all(), "no claim may be SUPPORTED with records hidden"
-    pd.set_option("display.width", 200)
+    pd.set_option("display.width", 220)
     print(df.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
+    counts = df[df.tau_high == TAUS[0]].set_index("kind")["n"].to_dict()
     meta = {"split": "cold_drug_s3 seed 0 TEST", "pairs": f"{args.n} (seed {args.seed})",
-            "claims": f"{df.n_true[0]} TRUE + {df.n_false[0]} FALSE",
+            "claims": ", ".join(f"{k} {v}" for k, v in counts.items()),
             "checkpoint": f"gnn_siamese_eval ({predictor.model_version})",
             "records hidden": f"all {len(held)} held-out drugs (exclude_drugs)",
-            "pairs without GNN evidence": str(df.n_no_gnn[0])}
+            "claims without GNN evidence": str(int(df[df.tau_high == TAUS[0]].n_no_gnn.sum()))}
     out = ROOT / args.out
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(to_markdown(df, meta), encoding="utf-8")
-    print(f"-> {out.relative_to(ROOT)}")
+    md = to_markdown(df, meta)
+    out.write_text(md, encoding="utf-8")
+    (ROOT / "docs/results/masked_eval.md").write_text(md, encoding="utf-8")  # committed summary copy
+    print(f"-> {out.relative_to(ROOT)} and docs/results/masked_eval.md")
     return 0
 
 

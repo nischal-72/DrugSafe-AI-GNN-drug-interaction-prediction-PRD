@@ -36,7 +36,7 @@ def rows_for(qid: str, qtype: str, r: CheckResult) -> List[dict]:
                     "precipitant_id": c.precipitant_id or "", "victim_name": c.victim_name,
                     "victim_id": c.victim_id or "", "drug_status": c.drug_status, "claim_type": c.claim_type,
                     "effect_category": c.effect_category or "", "effect_label_id": c.effect_label_id,
-                    "polarity": c.polarity, "verdict": v.verdict, "reason_code": v.reason_code,
+                    "polarity": c.polarity, "verdict": v.verdict, "reason_code": v.reason_code, "note": v.note,
                     "tags": ";".join(v.tags),
                     "evidence_text": " || ".join(f"[{e.source}] {e.text}" + (f" (p={e.probability:.2f})"
                                                  if e.probability is not None else "") for e in v.evidence),
@@ -57,8 +57,8 @@ def run(queries: pd.DataFrame, res: Resources, verbose: bool = False) -> Tuple[p
             for c, v in zip(r.claims, r.verdicts):
                 print(f"  {c.id} [{c.claim_type}/{c.effect_category}/{c.effect_label_id}/{c.polarity}] "
                       f"{c.precipitant_name} -> {c.victim_name}: {c.text}")
-                print(f"     => {v.verdict} ({v.reason_code}) tags={v.tags}")
-            print(f"SUMMARY: {r.summary}")
+                print(f"     => {v.verdict} ({v.reason_code}) tags={v.tags}" + (f" note: {v.note}" if v.note else ""))
+            print(f"SUMMARY: {r.summary}", flush=True)
     scoring = pd.DataFrame(rows)
     blind = scoring[scoring.claim_id != ""].reindex(columns=BLIND_COLS).astype(object).fillna("")
     return scoring, blind
@@ -88,7 +88,10 @@ def main() -> int:
         queries = queries[queries.query_id.isin(args.ids)]
     if args.limit:
         queries = queries.head(args.limit)
-    res = load_resources("eval")
+    from src.interfaces.llm import GroqClient, load_env
+
+    load_env(ROOT / ".env")
+    res = load_resources("eval", llm=GroqClient(max_retries=8))  # batch: wait out 429s (Retry-After honoured)
     t0 = time.perf_counter()
     scoring, blind = run(queries, res, verbose=True)
     wall = time.perf_counter() - t0

@@ -199,7 +199,8 @@ Turn a free-text medication answer into atomic claims and label each one with a 
 | DrugBank evidence | GNN evidence | Verdict | Display |
 | --- | --- | --- | --- |
 | Confirms the claim, or records a category that implies it (`configs/effect_implications.csv`, same direction unless the claimed category is symmetric). For a category or label with `precise=false` (`configs/effect_categories.csv`) the record must have the claim's `effect_label_id` | any | SUPPORTED (tag `implied_by_record` for an implication) | ✓ with DrugBank citation |
-| Claim says the drugs interact, no effect named (`interaction_present`), and a record exists or DrugBank's id list names the pair | any | SUPPORTED, tag `listed_unspecified` | ✓ with citation |
+| Claim says the drugs interact, no effect or mechanism named (`interaction_present`), and a record exists or DrugBank's id list names the pair | any | SUPPORTED, tag `listed_unspecified` | ✓ with citation and the note “Listed as interacting in DrugBank; no mechanism or direction verified.” |
+| Claim typed `interaction_present` but its text names an effect or mechanism (cue words such as increase, inhibit, metabolism, levels, bleeding, risk of) | any | Re-typed as an effect claim (tag `retyped_as_effect`) when the decomposer gave an effect category or label; otherwise UNVERIFIABLE (`ambiguous_claim`, tag `mechanism_unspecified`) | as for the resulting row |
 | Contradicts the claim: claim says no interaction and a record exists or the pair is in DrugBank's id list; reversed direction on a directional category; or the opposite direction of the same quantity (`opposite_category` in `configs/effect_categories.csv`) | any | CONTRADICTED | ✗ with citation; conflict note if the GNN agrees with the claim |
 | Records exist for the pair, but only of other effects (none matches, implies or opposes the claim) | any | UNVERIFIABLE (`no_matching_record`, tag `different_effect_recorded`) | ⚠ with the recorded effects shown |
 | A record of the claimed category exists but is `precise=false` and names another label (or the claim names none) | any | UNVERIFIABLE (`no_matching_record`, tag `category_level_only`) | ⚠ with the recorded effects shown |
@@ -209,7 +210,7 @@ Turn a free-text medication answer into atomic claims and label each one with a 
 | Claim is advice / dosing / other | any | UNVERIFIABLE (`out_of_scope`) | ⚠ |
 | A drug name came from a fuzzy match and was not confirmed | any | UNVERIFIABLE (`ambiguous_claim`, tag `name_needs_confirmation`); the pipeline asks for confirmation before calling the LLM | ⚠ |
 
-A claim asserting “no interaction” can only be SUPPORTED by explicit evidence, never by the lack of a record. A record of one effect never shows that a different effect is false (Rev 1.2, DECISIONS #34). Rev 1.3 (DECISIONS #35-#37): name confirmation, `precise` labels and the DrugBank id-list tier.
+A claim asserting “no interaction” can only be SUPPORTED by explicit evidence, never by the lack of a record. A record of one effect never shows that a different effect is false (Rev 1.2, DECISIONS #34). Rev 1.3 (DECISIONS #35-#37): name confirmation, `precise` labels and the DrugBank id-list tier. Rev 1.4 (DECISIONS #41): the mechanism guard is applied in the verdict stage, not only in the prompt.
 
 ### 8.5 Documented design decisions
 

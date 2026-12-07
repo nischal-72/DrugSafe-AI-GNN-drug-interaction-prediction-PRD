@@ -1,0 +1,24 @@
+[
+  {
+    "source": "live smoke test 2026-12-07, q001/c4 (gpt-oss-120b)",
+    "text": "Esomeprazole impacts diazepam’s metabolism",
+    "precipitant_name": "Esomeprazole",
+    "precipitant_id": "DB00736",
+    "victim_name": "diazepam",
+    "victim_id": "DB00829",
+    "claim_type": "interaction_present",
+    "verdict_before_guard": "SUPPORTED",
+    "tags_before_guard": "listed_unspecified"
+  },
+  {
+    "source": "live smoke test 2026-12-07, q071/c4 (gpt-oss-120b)",
+    "text": "Because the two drugs have opposing central‑nervous‑system actions and the interaction can increase sedation or seizure risk",
+    "precipitant_name": "bupropion",
+    "precipitant_id": "DB01156",
+    "victim_name": "zolpidem",
+    "victim_id": "DB00425",
+    "claim_type": "interaction_present",
+    "verdict_before_guard": "SUPPORTED",
+    "tags_before_guard": "listed_unspecified"
+  }
+]

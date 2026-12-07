@@ -120,3 +120,14 @@ def test_run_queries_writes_scoring_and_blind_rows():
     assert list(scoring.claim_id) == ["c1", "c2", ""] and list(scoring.status) == ["ok", "ok", "needs_confirmation"]
     assert list(scoring.verdict.iloc[:2]) == ["SUPPORTED", "SUPPORTED"] and scoring.raw_answer.iloc[0] == ANSWER
     assert list(blind.columns) == BLIND_COLS and len(blind) == 2
+
+
+def test_scoring_rows_carry_the_listed_note():
+    from scripts.run_queries import rows_for
+    from src.verify.verdict import LISTED_NOTE
+    q = "simvastatin with fluconazole?"
+    a = "They interact."
+    dec = json.dumps({"claims": [{"text": "They interact.", "precipitant": "simvastatin", "victim": "fluconazole",
+                                  "claim_type": "interaction_present", "polarity": "affirmed"}]})
+    r = check(q, resources=res(StubLLM({q: a, a: dec})))
+    assert rows_for("q1", "forum", r)[0]["note"] == LISTED_NOTE

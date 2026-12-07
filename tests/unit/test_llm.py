@@ -32,6 +32,7 @@ class FakeSession:
 
 def client(session, tmp_path, **kw):
     sleeps = []
+    kw.setdefault("fallback_models", [])  # independent of a local GROQ_FALLBACK_MODELS
     c = GroqClient(api_key="test-key", model="test-model", cache_dir=tmp_path / "llm",
                    session=session, sleep=sleeps.append, **kw)
     return c, sleeps
@@ -105,6 +106,35 @@ def test_non_retryable_4xx_and_bad_shape(tmp_path):
     c, _ = client(FakeSession(FakeResponse(body={"unexpected": True})), tmp_path)
     with pytest.raises(LLMError, match="shape"):
         c.complete("s", "u2")
+
+
+def test_fallback_switches_model_on_429_without_sleeping(tmp_path):
+    s = FakeSession(FakeResponse(429, headers={"Retry-After": "30"}), FakeResponse(content="from b"))
+    c, sleeps = client(s, tmp_path, fallback_models=["model-b", "test-model", " "])
+    assert c.models == ["test-model", "model-b"]  # primary first, no duplicates or blanks
+    assert c.complete("s", "u") == "from b" and sleeps == []
+    assert [b["model"] for b in s.calls] == ["test-model", "model-b"]
+    assert (c.last_model, c.model_calls) == ("model-b", {"test-model": 0, "model-b": 1})
+    c2, _ = client(FakeSession(), tmp_path, fallback_models=["model-b"])  # cached under model-b: no HTTP
+    assert c2.complete("s", "u") == "from b" and c2.last_model == "model-b"
+
+
+def test_fallback_sleeps_only_when_every_model_is_limited(tmp_path):
+    s = FakeSession(FakeResponse(429, headers={"Retry-After": "9"}), FakeResponse(429, headers={"Retry-After": "4"}),
+                    FakeResponse(429), FakeResponse(content="ok"))
+    c, sleeps = client(s, tmp_path, fallback_models=["model-b"])
+    assert c.complete("s", "u") == "ok" and sleeps == [4.0]  # the soonest Retry-After
+    assert [b["model"] for b in s.calls] == ["test-model", "model-b", "test-model", "model-b"]
+    s = FakeSession(*[FakeResponse(429) for _ in range(4)])
+    c, sleeps = client(s, tmp_path, max_retries=1, fallback_models=["model-b"])
+    with pytest.raises(LLMError, match="429 after 2 attempts"):
+        c.complete("s", "u2")
+    assert len(s.calls) == 4 and len(sleeps) == 1
+
+
+def test_fallback_models_from_env(monkeypatch):
+    monkeypatch.setenv("GROQ_FALLBACK_MODELS", "b, c")
+    assert GroqClient(api_key="k", model="a", cache_dir=None).models == ["a", "b", "c"]
 
 
 def test_cache_hit_makes_no_http_call(tmp_path):

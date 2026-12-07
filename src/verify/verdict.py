@@ -42,6 +42,14 @@ class VerdictResult(BaseModel):
     reason_code: str
     tags: List[str] = []
     evidence: List[EvidenceItem] = []
+    note: str = ""  # shown with the verdict
+
+
+LISTED_NOTE = "Listed as interacting in DrugBank; no mechanism or direction verified."
+# An "interaction_present" claim whose text names an effect or mechanism is really an effect claim.
+MECHANISM_CUE = re.compile(
+    r"\b(increas|decreas|reduc|rais|lower|enhanc|inhibit|induc|potentiat|metaboli|concentration|levels?\b|"
+    r"absorption|clearance|excretion|bleed|prolong|risk of|toxicity|efficacy|effects? of|activit)", re.IGNORECASE)
 
 
 def _record_items(records: Iterable[Record]) -> List[EvidenceItem]:
@@ -93,14 +101,22 @@ def _default_implications() -> List[Implication]:
     return _DEFAULT_IMPLICATIONS
 
 
-def _label_precise(label: Optional[int]) -> bool:
-    """None (no label named) counts as precise; else the label's `precise` flag from the categories config."""
-    global _LABEL_PRECISE
-    if label is None:
-        return True
+_LABEL_CATEGORY: Optional[Dict[int, str]] = None
+
+
+def _load_label_info() -> None:
+    global _LABEL_PRECISE, _LABEL_CATEGORY
     if _LABEL_PRECISE is None:
         cats = load_categories(IMPLICATIONS_CSV.parent / "effect_categories.csv")
         _LABEL_PRECISE = dict(zip(cats["label"], cats["precise"].astype(bool)))
+        _LABEL_CATEGORY = dict(zip(cats["label"], cats["effect_category"]))
+
+
+def _label_precise(label: Optional[int]) -> bool:
+    """None (no label named) counts as precise; else the label's `precise` flag from the categories config."""
+    if label is None:
+        return True
+    _load_label_info()
     return _LABEL_PRECISE.get(label, False)
 
 
@@ -135,6 +151,16 @@ def decide(claim: Claim, forward: Sequence[Record], reverse: Sequence[Record], g
     if claim.drug_status == "ambiguous" or not claim.precipitant_id or not claim.victim_id:
         return unverifiable("ambiguous_claim")
 
+    if claim.claim_type == "interaction_present" and claim.polarity == "affirmed" and MECHANISM_CUE.search(claim.text):
+        _load_label_info()
+        cat = claim.effect_category or _LABEL_CATEGORY.get(claim.effect_label_id)
+        if not cat:  # a mechanism is asserted but we cannot tell which: do not let a bare listing support it
+            return unverifiable("ambiguous_claim", ["mechanism_unspecified"])
+        r = decide(claim.model_copy(update={"claim_type": "effect", "effect_category": cat}), forward, reverse, gnn,
+                   tau_high, categories, implications, listed)
+        r.tags.insert(0, "retyped_as_effect")
+        return r
+
     records = [*forward, *reverse]
     gf = gnn.forward.confidence if gnn else 0.0
     gr = gnn.reverse.confidence if gnn else 0.0
@@ -153,7 +179,7 @@ def decide(claim: Claim, forward: Sequence[Record], reverse: Sequence[Record], g
             return _no_record(cid, gnn, gf, gr, tau_high, None, ["absence_not_provable"])
         if records or listed:  # "they interact", no specific effect
             return VerdictResult(claim_id=cid, verdict="SUPPORTED", reason_code="record_confirms",
-                                 tags=["listed_unspecified"], evidence=known)
+                                 tags=["listed_unspecified"], evidence=known, note=LISTED_NOTE)
         return _no_record(cid, gnn, gf, gr, tau_high, None)
 
     # effect claims
