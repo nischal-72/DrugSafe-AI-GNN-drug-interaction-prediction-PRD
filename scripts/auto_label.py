@@ -2,13 +2,14 @@
 
 - interaction_present with no specific effect (no effect category and no mechanism cue): correct if DDInter
   lists the pair; otherwise no reference label.
-- interaction_absent (or a negated interaction_present): incorrect if DDInter or DrugBank (id list or TDC
-  record) lists the pair; otherwise no reference label (absence is never proof of safety).
+- interaction_absent (or a negated interaction_present) that is BARE (names no effect or mechanism and is not
+  hedged; DECISIONS #51): incorrect if DDInter or DrugBank (id list or TDC record) lists the pair; otherwise
+  no reference label (absence is never proof of safety). A listing does not refute "A does not affect B's
+  metabolism" or "no major interaction": no label, caveat specific_absence / qualified_absence.
 - a claim that states a severity level (claim_type severity with mild/minor, moderate, major/severe/serious):
   correct if it equals the DDInter level of the pair, incorrect if DDInter gives another known level.
 - every other claim: no reference label.
-reference_caveat "qualified_absence" marks absence claims hedged with "significant", "major", "marked", ...
-(a listing does not show that such a hedged claim is wrong). DrugBank listings are NOT independent of the
+DrugBank listings are NOT independent of the
 system's own evidence.
 
     .venv/Scripts/python.exe scripts/auto_label.py
@@ -33,6 +34,9 @@ SEVERITY_WORDS = [(re.compile(r"\b(mild|minor)\b", re.I), "Minor"), (re.compile(
                   (re.compile(r"\b(major|severe|serious)\b", re.I), "Major")]
 HEDGE = re.compile(r"\b(significant\w*|major|marked\w*|appreciabl\w*|clinically|meaningful\w*|notabl\w*|"
                    r"substantial\w*|important)\b", re.I)
+# Effect- or mechanism-specific wording in an absence claim (in addition to MECHANISM_CUE).
+SPECIFIC = re.compile(r"\b(metaboli\w*|absorb\w*|absorption|pharmacokinetic\w*|pharmacodynamic\w*|pharmacologic\w*|"
+                      r"pathways?|enzymes?|cyp\w*|affect\w*|alter\w*|change\w*|interfer\w*|action|clear\w*)\b", re.I)
 
 
 def _key(a: str, b: str) -> tuple:
@@ -55,11 +59,13 @@ def reference_labels(scoring: pd.DataFrame, ddinter: Dict[tuple, str], drugbank:
         in_dd, in_db = ok and k in ddinter, ok and k in drugbank
         absent = (r.claim_type == "interaction_absent") != (r.polarity == "negated")
         if ok and r.claim_type in ("interaction_present", "interaction_absent") and absent:
-            if in_dd or in_db:
+            if MECHANISM_CUE.search(r.claim_text) or SPECIFIC.search(r.claim_text):
+                caveat = "specific_absence"  # a listing does not refute a denial of one effect (DECISIONS #51)
+            elif HEDGE.search(r.claim_text):
+                caveat = "qualified_absence"  # nor a hedged one ("no major interaction")
+            elif in_dd or in_db:
                 label = "incorrect"
                 source = "+".join(s for s, hit in (("DDInter", in_dd), ("DrugBank", in_db)) if hit)
-            if HEDGE.search(r.claim_text):
-                caveat = "qualified_absence"
         elif (ok and r.claim_type == "interaction_present" and not r.effect_category
               and not MECHANISM_CUE.search(r.claim_text)):
             if in_dd:
@@ -94,8 +100,8 @@ def main() -> int:
     ref.to_csv(out, index=False)
     print(ref.assign(reference_label=ref.reference_label.replace("", "(none)"))
           .groupby(["claim_type", "reference_label", "reference_source"]).size().to_string())
-    print(f"labelled {int((ref.reference_label != '').sum())} / {len(ref)}; qualified_absence caveats "
-          f"{int((ref.reference_caveat != '').sum())} -> {out.relative_to(ROOT)}")
+    print(f"labelled {int((ref.reference_label != '').sum())} / {len(ref)}; absence claims left unlabelled: "
+          f"{ref.reference_caveat[ref.reference_caveat != ''].value_counts().to_dict()} -> {out.relative_to(ROOT)}")
     return 0
 
 

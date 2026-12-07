@@ -211,7 +211,8 @@ def test_auto_label_pair_level_rules():
         ("interaction_present", "A and C interact.", A, C, "", "affirmed", "resolved"),       # DrugBank only -> none
         ("interaction_present", "A inhibits B's metabolism.", A, B, "", "affirmed", "resolved"),  # mechanism -> none
         ("interaction_absent", "There is no interaction.", C, A, "", "affirmed", "resolved"),  # DrugBank -> incorrect
-        ("interaction_absent", "A does not significantly affect B.", B, A, "", "affirmed", "resolved"),  # both
+        ("interaction_absent", "A does not affect B's metabolism.", B, A, "", "affirmed", "resolved"),  # specific
+        ("interaction_absent", "There is no major interaction.", B, A, "", "affirmed", "resolved"),  # hedged
         ("interaction_absent", "B and D do not interact.", B, D, "", "affirmed", "resolved"),  # not listed -> none
         ("severity", "The interaction is usually mild.", A, B, "", "affirmed", "resolved"),  # Moderate -> incorrect
         ("severity", "This is a moderate interaction.", B, A, "", "affirmed", "resolved"),   # -> correct
@@ -226,7 +227,7 @@ def test_auto_label_pair_level_rules():
     ref = reference_labels(scoring, {(A, B): "Moderate"}, {(A, C), (A, B)})
     got = list(zip(ref.reference_label, ref.reference_source, ref.reference_caveat))
     assert got == [("correct", "DDInter", ""), ("", "", ""), ("", "", ""), ("incorrect", "DrugBank", ""),
-                   ("incorrect", "DDInter+DrugBank", "qualified_absence"), ("", "", ""),
+                   ("", "", "specific_absence"), ("", "", "qualified_absence"), ("", "", ""),
                    ("incorrect", "DDInter level Moderate", ""), ("correct", "DDInter level Moderate", ""),
                    ("", "", ""), ("", "", ""), ("incorrect", "DDInter+DrugBank", "")]
 
