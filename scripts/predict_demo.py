@@ -15,7 +15,8 @@ if str(repo_root) not in sys.path:
 
 from rdkit import RDLogger  # noqa: E402
 
-from src.interfaces.predictor import GNNPredictor, fill_template  # noqa: E402
+from src.interfaces.predictor import fill_template  # noqa: E402
+from src.verify.evidence import load_predictor  # noqa: E402
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -30,7 +31,11 @@ def main() -> None:
     args = ap.parse_args()
 
     ckpt = repo_root / "checkpoints" / f"gnn_siamese_{args.checkpoint}"
-    pred = GNNPredictor(ckpt).predict_pair(args.smiles_a, args.smiles_b, top_k=3)
+    try:
+        predictor = load_predictor(args.checkpoint)
+    except FileNotFoundError as e:
+        sys.exit(f"error: {e}")
+    pred = predictor.predict_pair(args.smiles_a, args.smiles_b, top_k=3)
     print(f"checkpoint={args.checkpoint} ({ckpt.relative_to(repo_root).as_posix()})")
     print(f"model={pred.model_name} version={pred.model_version} confidence={pred.confidence:.3f}")
     for title, rows, d1, d2 in (

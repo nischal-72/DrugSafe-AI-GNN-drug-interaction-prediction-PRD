@@ -28,6 +28,10 @@ __all__ = [
 ]
 
 
+# Repo-anchored, so a predictor built from any working directory finds the drug table.
+DRUGS_PARQUET = Path(__file__).resolve().parents[2] / "data" / "processed" / "drugs.parquet"
+
+
 class UnknownDrugError(KeyError):
     """Raised when a DrugBank id is not in the drug table."""
 
@@ -105,9 +109,14 @@ class GNNPredictor:
         self,
         checkpoint_dir: Union[str, Path],
         device: str = "cpu",
-        drugs_path: Union[str, Path] = "data/processed/drugs.parquet",
+        drugs_path: Union[str, Path] = DRUGS_PARQUET,
     ):
         ckpt = Path(checkpoint_dir)
+        if not (ckpt / "config.json").is_file():
+            raise FileNotFoundError(
+                f"No frozen checkpoint at {ckpt} (config.json is missing). Checkpoints are "
+                "git-ignored; train one with `python scripts/train_final.py --mode demo|eval`."
+            )
         self.device = device
         self.model, self.config = load_frozen(ckpt, device)
         self.model_name = self.config["model_name"]

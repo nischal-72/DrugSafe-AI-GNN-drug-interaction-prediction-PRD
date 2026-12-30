@@ -7,7 +7,7 @@ from typing import Dict, List, Literal, Optional, Sequence
 import pandas as pd
 from pydantic import BaseModel, ValidationError
 
-from src.interfaces.llm import LLMClient, LLMError
+from src.interfaces.llm import LLMClient, LLMError, LLMOutputError
 from src.verify.normalise import Normaliser
 
 ClaimType = Literal["interaction_present", "interaction_absent", "effect", "severity", "advice", "other"]
@@ -71,6 +71,12 @@ LABELS_PROMPT = """
   label states it exactly. Labels (id | category | template):
 {labels}"""
 
+# Appended on the second attempt only (see `decompose`): the previous answer could not be parsed.
+RETRY_NOTE = """
+
+Your previous answer could not be parsed. Return ONE valid JSON object and nothing else: no prose,
+no code fences, no trailing comma. Use only the allowed claim_type and effect_category values."""
+
 
 def decomposition_schema(categories: Sequence[str], label_ids: Sequence[int] = ()) -> dict:
     claim = {
@@ -129,11 +135,16 @@ def decompose(answer: str, llm: LLMClient, normaliser: Normaliser, categories: S
             f"{int(r.label)} | {r.effect_category} | {r.template_text}" for r in labels.itertuples()))
     schema = decomposition_schema(categories, sorted(label_cat))
     raw = None
-    for _ in range(2):
+    for attempt in range(2):
+        # The retry appends a corrective note, so it is a genuine second attempt: at temperature 0 the
+        # same prompt returns the same answer, and a cached bad answer would otherwise just be replayed.
+        prompt = system if attempt == 0 else system + RETRY_NOTE
         try:
-            raw = _parse(llm.complete(system, answer, json_schema=schema), categories, label_cat)
+            raw = _parse(llm.complete(prompt, answer, json_schema=schema), categories, label_cat)
             break
-        except LLMError:
+        except LLMOutputError:  # answered but unusable (not JSON): retry, do not call the service down
+            continue
+        except LLMError:  # transport or config failure: the service really is unavailable
             return Decomposition(claims=[], error="llm_unavailable")
         except (json.JSONDecodeError, ValidationError, ValueError):
             continue

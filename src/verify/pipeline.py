@@ -16,6 +16,8 @@ from pydantic import BaseModel
 from src.interfaces.llm import GroqClient, LLMClient, LLMError, load_env
 from src.verify.claims import Claim, decompose
 from src.verify.evidence import (
+    DATA_DIR,
+    DEFAULT_CONFIG,
     GNNEvidenceSource,
     RecordStore,
     load_categories,
@@ -70,8 +72,9 @@ class CheckResult(BaseModel):
     summary: str = ""
 
 
-def load_resources(predictor: str = "demo", data_dir: Union[str, Path] = "data", llm: Optional[LLMClient] = None,
-                   config_path: Union[str, Path] = "configs/verify.yaml") -> Resources:
+def load_resources(predictor: str = "demo", data_dir: Union[str, Path] = DATA_DIR,
+                   llm: Optional[LLMClient] = None,
+                   config_path: Union[str, Path] = DEFAULT_CONFIG) -> Resources:
     """Real data, the chosen checkpoint ('demo' for the app, 'eval' for evaluation) and Groq unless given."""
     cfg = load_verify_config(config_path)
     proc = Path(data_dir) / "processed"

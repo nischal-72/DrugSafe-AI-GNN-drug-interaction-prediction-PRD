@@ -25,6 +25,17 @@ Graph-neural drug–drug interaction (DDI) prediction with an evidence-verified 
    pip install -r requirements.txt
    ```
 
+   Install **only** `rdkit`, never the legacy `rdkit-pypi`. With both present, `import rdkit`
+   resolves to the old build and its DLLs clash with torch: the test suite dies with a Windows
+   access violation in `compute_morgan_fingerprints`, and importing rdkit before torch raises
+   `OSError: [WinError 1114] ... c10.dll`. To repair such a venv:
+   ```powershell
+   .venv\Scripts\python.exe -m pip uninstall -y rdkit rdkit-pypi
+   Remove-Item -Recurse -Force .venv\Lib\site-packages\rdkit, .venv\Lib\site-packages\rdkit.libs, .venv\Lib\site-packages\rdkit_pypi.libs, .venv\Lib\site-packages\rdkit-stubs
+   .venv\Scripts\python.exe -m pip install rdkit==2026.9.1
+   ```
+   Verify with `.venv\Scripts\python.exe scripts/check_env.py`.
+
 ### Running the Web App (Phase C)
 
 The app answers a medication question (or checks an answer you paste), verifies each statement against the
@@ -41,7 +52,7 @@ data in `data/processed/`.
    Without a key the app still runs and shows the reference-data check only.
 2. Start it (localhost only) and open <http://127.0.0.1:8000>:
    ```powershell
-   powershell -ExecutionPolicy Bypass -File scriptsun_app.ps1
+   powershell -ExecutionPolicy Bypass -File scripts\run_app.ps1
    ```
 3. Demo cases (writes `docs/demo_cases.md`):
    ```powershell

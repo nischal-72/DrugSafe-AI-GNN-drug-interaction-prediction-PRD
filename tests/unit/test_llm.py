@@ -6,7 +6,7 @@ import os
 import pytest
 import requests
 
-from src.interfaces.llm import GroqClient, LLMError, StubLLM, load_env
+from src.interfaces.llm import GroqClient, LLMError, LLMOutputError, StubLLM, load_env
 
 
 class FakeResponse:
@@ -185,3 +185,27 @@ def test_400_moves_to_the_next_model_and_fails_only_when_all_reject(tmp_path):
     c, _ = client(FakeSession(FakeResponse(400)), tmp_path)  # a single model: 400 is final, as before
     with pytest.raises(LLMError, match="LLM HTTP 400$"):
         c.complete("s", "u3")
+
+
+def test_unparseable_json_is_an_output_error_not_an_outage(tmp_path):
+    """A service that answers with non-JSON in JSON mode is not 'unavailable': callers may retry.
+
+    Regression: this raised a bare LLMError, so `decompose` reported `llm_unavailable` and never
+    took its retry. The bad answer must also stay out of the cache, or the retry replays it.
+    """
+    s = FakeSession(FakeResponse(content="here you go: {not json"))
+    c, _ = client(s, tmp_path)
+    with pytest.raises(LLMOutputError, match="invalid JSON"):
+        c.complete("s", "u", json_schema={})
+    assert issubclass(LLMOutputError, LLMError)  # old `except LLMError` callers still catch it
+    assert list((tmp_path / "llm").glob("*.json")) == []  # never cached
+
+
+def test_a_differing_prompt_is_not_served_the_cached_answer(tmp_path):
+    """The cache key covers the system prompt, so a corrected retry prompt reaches the service."""
+    s = FakeSession(FakeResponse(content='{"a": 1}'), FakeResponse(content='{"a": 2}'))
+    c, _ = client(s, tmp_path)
+    assert c.complete("sys", "u", json_schema={}) == '{"a": 1}'
+    assert c.complete("sys", "u", json_schema={}) == '{"a": 1}' and c.cache_hits == 1
+    assert c.complete("sys + correction", "u", json_schema={}) == '{"a": 2}'
+    assert c.network_calls == 2

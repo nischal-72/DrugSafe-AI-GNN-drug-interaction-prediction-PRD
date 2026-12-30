@@ -1,6 +1,8 @@
 """RecordStore.from_data and predictor selection (offline, tiny files in tmp_path)."""
 
+import inspect
 import shutil
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -35,6 +37,33 @@ def test_load_predictor_modes(tmp_path):
     assert load_predictor("demo", checkpoint_root=tmp_path).model_version == p.model_version
     with pytest.raises(ValueError):
         load_predictor("test", checkpoint_root=tmp_path)
+
+
+def test_missing_checkpoint_says_how_to_train_it(tmp_path):
+    """Checkpoints are git-ignored, so a fresh clone must be told what to run, not get a traceback."""
+    with pytest.raises(FileNotFoundError, match=r"No eval checkpoint at .*train_final\.py --mode eval"):
+        load_predictor("eval", checkpoint_root=tmp_path)
+
+
+def test_config_and_checkpoint_defaults_are_repo_anchored():
+    """Regression: these were relative, so the app and scripts only worked from the repo root."""
+    from src.verify.evidence import (
+        CATEGORIES_CSV,
+        CHECKPOINT_ROOT,
+        DATA_DIR,
+        DEFAULT_CONFIG,
+        IMPLICATIONS_CSV,
+    )
+    from src.verify.pipeline import load_resources
+
+    for p in (DEFAULT_CONFIG, CATEGORIES_CSV, IMPLICATIONS_CSV, CHECKPOINT_ROOT, DATA_DIR):
+        assert p.is_absolute(), p
+    for p in (DEFAULT_CONFIG, CATEGORIES_CSV, IMPLICATIONS_CSV):
+        assert p.is_file(), p
+
+    defaults = inspect.signature(load_resources).parameters
+    assert Path(defaults["data_dir"].default).is_absolute()
+    assert Path(defaults["config_path"].default).is_absolute()
 
 
 def test_repo_config_defaults_to_demo_predictor():

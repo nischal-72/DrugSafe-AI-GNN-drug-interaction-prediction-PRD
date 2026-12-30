@@ -571,3 +571,37 @@ def test_compute_data_manifest_hash_v2(tmp_path: Path):
     h2 = compute_data_manifest_hash_v2(d)
     assert h1 != h2
 
+
+
+def test_manifest_hash_ignores_non_benchmark_parquets(tmp_path):
+    """Phase-B reference tables must not move the stamp the 94 archived result JSONs carry.
+
+    Regression: the hash globbed every `*.parquet` under `processed/`, so adding
+    `drug_names.parquet` and `db_listed_pairs.parquet` changed it from 9f52d4e2b594f788 to
+    613f3dad1a7d7f9a without a single benchmark row moving.
+    """
+    from src.eval.runner import BENCHMARK_PARQUETS, compute_data_manifest_hash
+
+    proc = tmp_path / "processed"
+    proc.mkdir(parents=True)
+    for name in BENCHMARK_PARQUETS:
+        (proc / name).write_bytes(b"benchmark-bytes")
+    before = compute_data_manifest_hash(tmp_path)
+
+    (proc / "drug_names.parquet").write_bytes(b"reference-table")
+    (proc / "db_listed_pairs.parquet").write_bytes(b"another-reference-table")
+    assert compute_data_manifest_hash(tmp_path) == before
+
+    # a benchmark file of a different size still changes it
+    (proc / BENCHMARK_PARQUETS[0]).write_bytes(b"benchmark-bytes-but-longer")
+    assert compute_data_manifest_hash(tmp_path) != before
+
+
+def test_manifest_hash_matches_the_value_recorded_in_results():
+    """The stamp in CLAUDE.md, docs/results/README.md and every archived run JSON."""
+    from src.eval.runner import compute_data_manifest_hash
+
+    data = Path(__file__).resolve().parents[2] / "data"
+    if not (data / "processed" / "pairs.parquet").is_file():
+        pytest.skip("processed data is git-ignored and not present")
+    assert compute_data_manifest_hash(data) == "9f52d4e2b594f788"

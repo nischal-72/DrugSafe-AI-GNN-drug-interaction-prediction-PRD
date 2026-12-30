@@ -14,9 +14,14 @@ import pandas as pd
 from src.interfaces.predictor import Predictor, fill_template
 from src.utils.config import load_config
 
-DEFAULT_CONFIG = "configs/verify.yaml"
-CATEGORIES_CSV = "configs/effect_categories.csv"
-IMPLICATIONS_CSV = Path(__file__).resolve().parents[2] / "configs" / "effect_implications.csv"
+# Anchored at the repository root, never the working directory: the app and the scripts must load the
+# same configs and checkpoints whatever directory they are started from.
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CONFIG = ROOT / "configs" / "verify.yaml"
+CATEGORIES_CSV = ROOT / "configs" / "effect_categories.csv"
+IMPLICATIONS_CSV = ROOT / "configs" / "effect_implications.csv"
+CHECKPOINT_ROOT = ROOT / "checkpoints"
+DATA_DIR = ROOT / "data"
 
 
 @dataclass(frozen=True)
@@ -74,7 +79,7 @@ class RecordStore:
                 self._index.setdefault((d1, d2), []).append((int(lbl), tag))
 
     @classmethod
-    def from_data(cls, data_dir: Union[str, Path] = "data", categories_path: Union[str, Path] = CATEGORIES_CSV,
+    def from_data(cls, data_dir: Union[str, Path] = DATA_DIR, categories_path: Union[str, Path] = CATEGORIES_CSV,
                   exclude_drugs: Iterable[str] = ()) -> "RecordStore":
         d = Path(data_dir) / "processed"
         pairs = pd.read_parquet(d / "pairs.parquet", columns=["drug1_id", "drug2_id", "label"])
@@ -171,11 +176,18 @@ def load_verify_config(path: Union[str, Path] = DEFAULT_CONFIG) -> dict:
 
 
 def load_predictor(mode: Optional[str] = None, config_path: Union[str, Path] = DEFAULT_CONFIG,
-                   checkpoint_root: Union[str, Path] = "checkpoints") -> Predictor:
+                   checkpoint_root: Union[str, Path] = CHECKPOINT_ROOT) -> Predictor:
     """'demo' for the app, 'eval' for any evaluation (the demo model saw every benchmark pair)."""
     from src.interfaces.predictor import GNNPredictor
 
     mode = mode or load_verify_config(config_path)["predictor"]
     if mode not in ("demo", "eval"):
         raise ValueError(f"predictor must be 'demo' or 'eval', got {mode!r}")
-    return GNNPredictor(Path(checkpoint_root) / f"gnn_siamese_{mode}")
+    ckpt = Path(checkpoint_root) / f"gnn_siamese_{mode}"
+    if not (ckpt / "config.json").is_file():
+        raise FileNotFoundError(
+            f"No {mode} checkpoint at {ckpt}. Checkpoints are git-ignored; train it with "
+            f"`python scripts/train_final.py --mode {mode}` (see docs/DECISIONS.md #28 for the "
+            f"demo/eval split: the demo model saw every benchmark pair and must never be evaluated)."
+        )
+    return GNNPredictor(ckpt)

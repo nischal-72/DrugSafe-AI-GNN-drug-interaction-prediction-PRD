@@ -41,14 +41,30 @@ def get_git_commit() -> str:
         return "unknown"
 
 
+BENCHMARK_PARQUETS = ("drugs.parquet", "pairs.parquet")
+
+
 def compute_data_manifest_hash(data_dir: Union[str, Path] = "data") -> str:
-    """Compute deterministic SHA-256 hash of processed data files."""
+    """Identify the benchmark data a run used: SHA-256 over name + byte size of BENCHMARK_PARQUETS.
+
+    The file list is pinned deliberately. It used to glob every ``*.parquet`` under ``processed/``,
+    so the Phase-B additions (``drug_names.parquet``, ``db_listed_pairs.parquet``) silently changed
+    the stamp from ``9f52d4e2b594f788`` to ``613f3dad1a7d7f9a`` even though no benchmark row moved,
+    which would make every new run mismatch the 94 archived result JSONs. Those two tables are
+    reference data for the verifier and never feed training, evaluation or splitting.
+
+    Size, not content: this is a cheap identity stamp, so two different files of equal size collide.
+    Use :func:`compute_data_manifest_hash_v2` where content integrity actually matters.
+    """
     proc_dir = Path(data_dir) / "processed"
     if not proc_dir.is_dir():
         return "none"
 
     hasher = hashlib.sha256()
-    for f in sorted(proc_dir.glob("*.parquet")):
+    for name in sorted(BENCHMARK_PARQUETS):
+        f = proc_dir / name
+        if not f.is_file():
+            continue
         hasher.update(f.name.encode())
         hasher.update(str(f.stat().st_size).encode())
     return hasher.hexdigest()[:16]

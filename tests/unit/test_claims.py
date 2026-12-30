@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from src.interfaces.llm import LLMError, StubLLM
-from src.verify.claims import Claim, decompose, decomposition_schema
+from src.interfaces.llm import LLMError, LLMOutputError, StubLLM
+from src.verify.claims import RETRY_NOTE, Claim, decompose, decomposition_schema
 from tests.unit.verify_helpers import CATEGORY_NAMES, IB, normaliser
 
 GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "llm" / "decomposer_golden.json"
@@ -60,6 +60,42 @@ def test_llm_failure_degrades_gracefully():
 
     out = decompose("q", Down(), normaliser(), CATEGORY_NAMES)
     assert out.claims == [] and out.error == "llm_unavailable"
+
+
+def test_unusable_output_is_retried_not_reported_as_an_outage():
+    """A client that validates JSON itself (GroqClient) raises LLMOutputError, not LLMError.
+
+    Regression: `decompose` caught it as an outage, so the production retry never happened and the
+    user was told the answer service was down when it had in fact answered.
+    """
+    class BadThenGood:
+        def __init__(self):
+            self.prompts = []
+
+        def complete(self, system, user, json_schema=None):
+            self.prompts.append(system)
+            if len(self.prompts) == 1:
+                raise LLMOutputError("LLM returned invalid JSON")
+            return _ok()
+
+    llm = BadThenGood()
+    out = decompose("q", llm, normaliser(), CATEGORY_NAMES)
+    assert out.error is None and out.claims[0].precipitant_id == IB
+    # the second attempt must differ, or a cache or temperature 0 replays the same bad answer
+    assert len(llm.prompts) == 2 and llm.prompts[1] != llm.prompts[0]
+    assert RETRY_NOTE in llm.prompts[1]
+
+
+def test_unusable_output_twice_degrades_to_invalid_output():
+    class AlwaysBad:
+        calls = 0
+
+        def complete(self, system, user, json_schema=None):
+            type(self).calls += 1
+            raise LLMOutputError("LLM returned invalid JSON")
+
+    out = decompose("q", AlwaysBad(), normaliser(), CATEGORY_NAMES)
+    assert out.claims == [] and out.error == "invalid_llm_output" and AlwaysBad.calls == 2
 
 
 def test_schema_restricts_effect_category_to_the_list():

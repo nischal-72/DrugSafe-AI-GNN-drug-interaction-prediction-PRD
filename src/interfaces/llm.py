@@ -15,13 +15,25 @@ import requests
 
 logger = logging.getLogger(__name__)
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+# Anchored at the repository root, so the key and the cache are found from any working directory.
+ROOT = Path(__file__).resolve().parents[2]
+ENV_PATH = ROOT / ".env"
+CACHE_DIR = ROOT / "data" / "cache" / "llm"
 
 
 class LLMError(RuntimeError):
     """The LLM call failed (missing config, HTTP error after retries, timeout, invalid output)."""
 
 
-def load_env(path: Union[str, Path] = ".env") -> list:
+class LLMOutputError(LLMError):
+    """The service answered, but the answer is unusable (e.g. not JSON in JSON mode).
+
+    Separate from a transport or config failure so a caller can retry the prompt instead of
+    reporting the service as unavailable. Catch it before LLMError, which is its base class.
+    """
+
+
+def load_env(path: Union[str, Path] = ENV_PATH) -> list:
     """Copy KEY=VALUE lines of a .env file into os.environ (existing variables win).
 
     Returns the names it set; never logs or returns values. python-dotenv is not installed.
@@ -84,7 +96,7 @@ class GroqClient:
         self,
         api_key: Optional[str] = None,
         model: Optional[str] = None,
-        cache_dir: Union[str, Path, None] = "data/cache/llm",
+        cache_dir: Union[str, Path, None] = CACHE_DIR,
         timeout: float = 30.0,
         max_retries: int = 3,
         backoff: float = 1.0,
@@ -139,7 +151,8 @@ class GroqClient:
             try:
                 json.loads(content)
             except json.JSONDecodeError as e:
-                raise LLMError("LLM returned invalid JSON") from e
+                # The service answered; the answer is just unusable. Not cached, so a retry can differ.
+                raise LLMOutputError("LLM returned invalid JSON") from e
         self.last_model = model
         self.model_calls[model] += 1
         f = self._cache_file(model, system, user)
