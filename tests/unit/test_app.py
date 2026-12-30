@@ -174,5 +174,11 @@ def test_page_never_offers_a_safe_signal():
     for phrase in ("is safe", "no interaction found", "all clear", "safe to take"):
         assert phrase not in html.replace("combination is safe", ""), phrase
     assert "does <em>not</em> mean the combination is safe" in make().get("/").text
-    # the supported verdict must not be drawn in the status green reserved for "good"
-    assert "#0aac23" not in css
+    # SUPPORTED is drawn in the status green, so the words that stop it reading as "safe to
+    # take" must be on the page and must NOT live only in #explainer, which hides on the first
+    # result. The disclaimer and the footer are always visible, so the green is never alone.
+    assert "#0aac23" in css, "the supported verdict is drawn in the status green"
+    page = make().get("/").text
+    always_on = page.split('id="results"')[0].split('id="explainer"')[0]
+    assert "the absence of a warning never means a combination is safe" in always_on
+    assert "A missing warning is not proof of safety." in page

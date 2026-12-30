@@ -1,9 +1,16 @@
 /* DrugSafe AI page styles.
-   Verdict colours are a STATUS scale, never a safety scale: there is deliberately no green
-   "all clear". SUPPORTED means "a record states this", not "this combination is safe", so it
-   takes the neutral blue; CONTRADICTED and UNVERIFIABLE take the fixed status red and amber.
-   Every verdict ships with an icon AND a text label, so colour never carries meaning alone
-   (status amber is below 3:1 on the light surface by design; the label is the mitigation). */
+   Verdict colours are a STATUS scale over the CLAIM, never a safety scale over the drug pair.
+   SUPPORTED is green because a record was found and matched, not because the combination is
+   safe; the page says so in words wherever the green appears (the verdict legend, and the
+   standing disclaimer above the form), because colour cannot carry that distinction.
+   CONTRADICTED and UNVERIFIABLE take the fixed status red and amber. Every verdict ships with
+   an icon AND a text label, so colour never carries meaning alone (status amber is below 3:1
+   on the light surface by design; the label is the mitigation).
+   The GNN probability bars are magnitude, not a verdict, so they keep their own blue ramp
+   (--bar-fill / --track) and never borrow the verdict green.
+   Light only, on purpose: `color-scheme: light` keeps the browser from auto-darkening the
+   form controls, which would leave them inconsistent with a palette tuned for a light
+   surface. A dark theme needs its own steps validated against the dark surface, not a flip. */
 
 :root {
   color-scheme: light;
@@ -19,11 +26,11 @@
   --raised: #f1f1ef;
   --chip: #f4f4f2;
 
-  /* verdict scale: blue "checked", status amber, status red */
-  --ok: #1757ac;          /* readable text step of the blue ramp */
-  --ok-mark: #257de0;     /* the mark itself */
-  --ok-bg: #eaf2fd;
-  --ok-line: #b6d5f8;
+  /* verdict scale: status green, status amber, status red */
+  --ok: #006c10;          /* readable text step of the green ramp */
+  --ok-mark: #0aac23;     /* the mark itself: fixed status green */
+  --ok-bg: #eaf7ec;
+  --ok-line: #b9dfc0;
   --warn: #7a5300;        /* readable text step; the mark stays status amber */
   --warn-mark: #fbb315;
   --warn-bg: #fdf4e3;
@@ -34,42 +41,12 @@
   --bad-line: #e6b8b4;
 
   /* chart chrome */
+  --bar-fill: #257de0;    /* GNN probability bars: magnitude, not a verdict */
   --track: #cce3fd;       /* lighter step of the same blue ramp */
   --grid: #e7e7e7;
   --on-fill: #ffffff;
-  --on-fill-amber: #0b0b0b;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --bg: #0b0b0b;
-    --card: #1b1b19;
-    --line: #333331;
-    --text: #efefef;
-    --muted: #9c9c9c;
-    --focus: #338ced;
-    --field: #4a4a46;
-    --raised: #242422;
-    --chip: #242422;
-
-    --ok: #84b9f3;
-    --ok-mark: #338ced;
-    --ok-bg: #16263a;
-    --ok-line: #24456b;
-    --warn: #fbb315;
-    --warn-mark: #fbb315;
-    --warn-bg: #332714;
-    --warn-line: #5c4518;
-    --bad: #eb6263;
-    --bad-mark: #dc3c3d;
-    --bad-bg: #351a1a;
-    --bad-line: #6b2b2b;
-
-    /* recessive: a saturated track reads as a filled bar at low values */
-    --track: #16263a;
-    --grid: #303030;
-  }
+  /* dark ink for light-valued fills: white on status green is only 3.03:1 */
+  --on-fill-dark: #0b0b0b;
 }
 
 * { box-sizing: border-box; }
@@ -83,54 +60,74 @@ body {
   background: var(--bg);
 }
 
-.site-header, main, .site-footer, .disclaimer, .status, .skeleton {
-  max-width: 780px;
+/* One measure for the whole page. --gutter is the space from the viewport edge to the
+   column, so a full-bleed band can reproduce it with padding and stay aligned. */
+:root {
+  --measure: 820px;
+  /* The column is max-width:820px PLUS 1rem of inner padding each side, so a full-bleed band
+     must clear the centring gap and that padding to start on the same pixel. */
+  --gutter: max(1rem, calc((100% - var(--measure)) / 2 + 1rem));
+}
+
+.site-header, main, .site-footer, .status, .skeleton {
+  max-width: var(--measure);
   margin-left: auto;
   margin-right: auto;
   padding-left: 1rem;
   padding-right: 1rem;
 }
 
-.site-header { padding-top: 2rem; }
-.site-header h1 { margin: 0; font-size: 1.9rem; letter-spacing: -0.01em; }
-.tagline { margin: .35rem 0 1.25rem; color: var(--muted); font-size: 1.02rem; max-width: 62ch; }
+.site-header { padding-top: 2.75rem; padding-bottom: .25rem; }
+.site-header h1 { margin: 0; font-size: 2.1rem; line-height: 1.15; letter-spacing: -0.02em; }
+.tagline { margin: .5rem 0 1.5rem; color: var(--muted); font-size: 1.05rem; }
 
+/* Full-bleed band, column-aligned text: the padding reproduces the measure's gutter, so the
+   sentence starts exactly where the cards do. (It previously relied on `.disclaimer > *`,
+   which matched nothing - the content is a bare text node - and ran edge to edge.) */
 .disclaimer {
   position: sticky;
   top: 0;
   z-index: 5;
-  max-width: none;
   background: var(--raised);
   border-bottom: 1px solid var(--line);
-  padding: .55rem 1rem;
+  padding: .6rem var(--gutter);
   font-size: .875rem;
-  color: var(--text);
+  color: var(--muted);
 }
-.disclaimer > * { max-width: 780px; margin: 0 auto; }
 
 .card {
   background: var(--card);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 1.1rem 1.25rem;
-  margin: 1.1rem 0;
+  border-radius: 14px;
+  padding: 1.4rem 1.5rem;
+  margin: 1.25rem 0;
+  /* a hairline border alone reads as a wireframe; one soft shadow lifts the card off the page */
+  box-shadow: 0 1px 2px rgba(16, 16, 16, .04), 0 2px 10px rgba(16, 16, 16, .04);
 }
 .card > h2, .card > h3 { margin-top: 0; }
-h2 { font-size: 1.2rem; }
-h3 { font-size: 1.05rem; }
 
-.field-label { display: block; font-weight: 600; margin-bottom: .35rem; }
+/* Card titles sit on a hairline, so each section is bounded rather than floating in text. */
+.card > h2:first-child, .card > h3:first-child, .answer-head:first-child {
+  margin-bottom: .9rem;
+  padding-bottom: .6rem;
+  border-bottom: 1px solid var(--line);
+}
+h2 { font-size: 1.15rem; letter-spacing: -0.01em; }
+h3 { font-size: 1.05rem; letter-spacing: -0.01em; }
+
+.field-label { display: block; font-weight: 600; margin-bottom: .45rem; }
 
 textarea {
   width: 100%;
   font: inherit;
   color: inherit;
-  background: var(--card);
-  padding: .6rem .75rem;
+  background: var(--bg);
+  padding: .7rem .85rem;
   border: 1px solid var(--field);
-  border-radius: 6px;
+  border-radius: 8px;
   resize: vertical;
 }
+textarea:focus { background: var(--card); }
 
 textarea:focus, button:focus-visible, input:focus-visible, summary:focus-visible {
   outline: 2px solid var(--focus);
@@ -144,12 +141,14 @@ button { font: inherit; cursor: pointer; border-radius: 6px; }
 
 .example, .candidate {
   border: 1px solid var(--line);
-  background: var(--chip);
+  background: var(--card);
   color: var(--text);
-  padding: .3rem .65rem;
+  padding: .35rem .75rem;
+  border-radius: 999px;
   font-size: .875rem;
+  transition: border-color .12s, background .12s;
 }
-.example:hover, .candidate:hover { border-color: var(--muted); }
+.example:hover, .candidate:hover { border-color: var(--field); background: var(--chip); }
 
 .primary {
   display: block;  /* its own line, never inline beside the paste toggle */
@@ -157,9 +156,12 @@ button { font: inherit; cursor: pointer; border-radius: 6px; }
   border: none;
   background: var(--text);
   color: var(--card);
-  padding: .6rem 1.5rem;
+  padding: .65rem 1.7rem;
+  border-radius: 8px;
   font-weight: 600;
+  transition: opacity .12s;
 }
+.primary:hover { opacity: .88; }
 .primary:disabled { opacity: .55; cursor: progress; }
 
 .toggle { display: inline-flex; gap: .45rem; align-items: center; margin-top: .6rem; cursor: pointer; }
@@ -204,7 +206,7 @@ button { font: inherit; cursor: pointer; border-radius: 6px; }
 .status.loading { background: var(--raised); }
 .status.error { background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad-line); }
 
-.skeleton { max-width: 780px; }
+.skeleton { max-width: var(--measure); }
 .sk-line, .sk-bar {
   background: linear-gradient(90deg, var(--raised) 25%, var(--chip) 37%, var(--raised) 63%);
   background-size: 400% 100%;
@@ -236,9 +238,9 @@ button { font: inherit; cursor: pointer; border-radius: 6px; }
   white-space: nowrap;
   overflow: hidden;
 }
-.tally-seg.supported { background: var(--ok-mark); color: var(--on-fill); }
+.tally-seg.supported { background: var(--ok-mark); color: var(--on-fill-dark); }
 .tally-seg.contradicted { background: var(--bad-mark); color: var(--on-fill); }
-.tally-seg.unverifiable { background: var(--warn-mark); color: var(--on-fill-amber); }
+.tally-seg.unverifiable { background: var(--warn-mark); color: var(--on-fill-dark); }
 
 .tally-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .25rem 1.1rem; font-size: .875rem; }
 .tally-legend li { display: inline-flex; align-items: center; gap: .4rem; }
@@ -263,13 +265,13 @@ button { font: inherit; cursor: pointer; border-radius: 6px; }
 
 .muted { color: var(--muted); font-size: .9rem; }
 
-.claims { list-style: none; padding: 0; margin: 0; display: grid; gap: .7rem; }
+.claims { list-style: none; padding: 0; margin: 0; display: grid; gap: .85rem; }
 
 .claim {
   border: 1px solid var(--line);
   border-left: 4px solid var(--line);
-  border-radius: 8px;
-  padding: .7rem .9rem;
+  border-radius: 10px;
+  padding: .85rem 1.05rem;
   background: var(--card);
 }
 .claim.supported { border-color: var(--ok-line); border-left-color: var(--ok-mark); }
@@ -354,7 +356,7 @@ summary { cursor: pointer; color: var(--muted); }
 .bar-fill {
   display: block;
   height: 100%;
-  background: var(--ok-mark);
+  background: var(--bar-fill);
   border-radius: 4px;
 }
 .bar-value { font-size: .85rem; font-variant-numeric: tabular-nums; color: var(--muted); min-width: 3.4rem; text-align: right; }
@@ -366,7 +368,14 @@ summary { cursor: pointer; color: var(--muted); }
 .confirm-item p { margin: 0 0 .4rem; }
 .candidates { display: flex; flex-wrap: wrap; gap: .4rem; }
 
-.site-footer { color: var(--muted); font-size: .85rem; padding-bottom: 2.5rem; padding-top: 1rem; }
+.site-footer {
+  color: var(--muted);
+  font-size: .85rem;
+  padding-bottom: 3rem;
+  padding-top: 1.25rem;
+  margin-top: 1.5rem;
+  border-top: 1px solid var(--line);
+}
 
 .visually-hidden {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;

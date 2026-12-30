@@ -126,7 +126,11 @@ function renderClaim(c) {
    table view, because colour alone never carries the counts. */
 function renderTally(claims) {
   const card = $("tally-card");
-  const order = ["SUPPORTED", "CONTRADICTED", "UNVERIFIABLE"];
+  // Amber sits between green and red deliberately: adjacent green/red segments measure only
+  // ΔE 4.0 under deuteranopia (red/green colour blindness) and would read as one block, while
+  // green→amber→red measures 8.9. The order is also the natural ramp: matched, no record,
+  // disagrees. Counts repeat in the legend and the table view, so colour is never the only cue.
+  const order = ["SUPPORTED", "UNVERIFIABLE", "CONTRADICTED"];
   const counts = {};
   for (const k of order) counts[k] = 0;
   for (const c of claims) if (counts[c.verdict] !== undefined) counts[c.verdict] += 1;
