@@ -154,3 +154,25 @@ def test_static_page_serves_required_elements():
     for f in ("app.js", "styles.css"):
         assert c.get(f"/static/{f}").status_code == 200
     assert Path(STATIC / "index.html").is_file()
+
+
+def test_static_page_explains_the_verdicts_and_tallies_them():
+    """The landing view teaches the three verdicts, and results carry a tally with a table view."""
+    html = make().get("/").text
+    for el_id in ("explainer", "tally", "tally-legend", "tally-table", "skeleton"):
+        assert f'id="{el_id}"' in html, el_id
+    for word in ("Supported", "Contradicted", "Unverifiable"):
+        assert word in html, word
+    # abstention is the point of the system: say so before the user meets it
+    assert "abstains" in html and "Table view" in html
+
+
+def test_page_never_offers_a_safe_signal():
+    """Safety invariant in the UI: no green all-clear, and SUPPORTED is not a safety claim."""
+    html = make().get("/").text.lower()
+    css = make().get("/static/styles.css").text.lower()
+    for phrase in ("is safe", "no interaction found", "all clear", "safe to take"):
+        assert phrase not in html.replace("combination is safe", ""), phrase
+    assert "does <em>not</em> mean the combination is safe" in make().get("/").text
+    # the supported verdict must not be drawn in the status green reserved for "good"
+    assert "#0aac23" not in css

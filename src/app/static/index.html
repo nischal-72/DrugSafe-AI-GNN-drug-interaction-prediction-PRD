@@ -46,7 +46,41 @@
       <button type="submit" id="submit" class="primary">Check</button>
     </form>
 
+    <!-- Landing explainer: what the verdicts mean, shown before any result. -->
+    <section id="explainer" class="card explainer" aria-labelledby="explainer-title">
+      <h2 id="explainer-title">How this works</h2>
+      <ol class="steps">
+        <li><span class="step-n" aria-hidden="true">1</span> Your question is answered, or you paste an answer to check.</li>
+        <li><span class="step-n" aria-hidden="true">2</span> The answer is split into single factual claims.</li>
+        <li><span class="step-n" aria-hidden="true">3</span> Each claim is looked up in DrugBank-derived records, one drug pair and one direction at a time.</li>
+      </ol>
+
+      <h3 class="legend-title">What each verdict means</h3>
+      <dl class="verdict-legend">
+        <div class="legend-row supported">
+          <dt><span class="verdict"><span aria-hidden="true">✓</span><span>Supported</span></span></dt>
+          <dd>A reference record states this. It does <em>not</em> mean the combination is safe.</dd>
+        </div>
+        <div class="legend-row contradicted">
+          <dt><span class="verdict"><span aria-hidden="true">✗</span><span>Contradicted</span></span></dt>
+          <dd>A reference record disagrees &mdash; often because the claim has the direction the wrong way round.</dd>
+        </div>
+        <div class="legend-row unverifiable">
+          <dt><span class="verdict"><span aria-hidden="true">⚠</span><span>Unverifiable</span></span></dt>
+          <dd>No record covers this exact statement, so the system abstains. Most claims land here, by design.</dd>
+        </div>
+      </dl>
+      <p class="muted legend-foot">Records come from the TDC DrugBank DDI benchmark: 190,017 directed drug pairs over 86 interaction types. A missing record is not evidence of safety.</p>
+    </section>
+
     <div id="status" class="status" role="status" aria-live="polite" hidden></div>
+
+    <div id="skeleton" class="skeleton card" hidden aria-hidden="true">
+      <div class="sk-line sk-60"></div>
+      <div class="sk-bar"></div>
+      <div class="sk-line sk-90"></div>
+      <div class="sk-line sk-75"></div>
+    </div>
 
     <section id="confirm" class="card" hidden aria-labelledby="confirm-title">
       <h2 id="confirm-title">Please confirm the drug names</h2>
@@ -57,6 +91,22 @@
       <h2 id="results-title" class="visually-hidden">Results</h2>
 
       <div id="summary" class="card summary"></div>
+
+      <!-- Verdict tally: tall segmented bar, one whole split into parts. -->
+      <div class="card tally-card" id="tally-card" hidden>
+        <h3>What the check found</h3>
+        <div id="tally" class="tally" role="img"></div>
+        <ul id="tally-legend" class="tally-legend"></ul>
+        <details class="table-view">
+          <summary>Table view</summary>
+          <table id="tally-table">
+            <caption class="visually-hidden">Claim counts by verdict</caption>
+            <thead><tr><th scope="col">Verdict</th><th scope="col">Claims</th><th scope="col">Share</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </details>
+      </div>
+
       <ul id="notes" class="notes"></ul>
 
       <div class="card">
